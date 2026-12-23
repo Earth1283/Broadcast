@@ -9,7 +9,8 @@ public sealed class DisplayState(IStateDisplay display, ServerClock clock, Func<
     public static readonly TimeSpan CountdownLinger = TimeSpan.FromSeconds(5);
     private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? Task.Delay;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private Desired _desired = new([], null, null);
+    private static readonly Desired Initial = new([], null, null);
+    private Desired _desired = Initial;
     private string _shown = "";
     private Desired? _cached;
     private DateOnly _date;
@@ -17,6 +18,18 @@ public sealed class DisplayState(IStateDisplay display, ServerClock clock, Func<
     private Celebration[] _birthdays = [];
     private DisplayItem[]? _visible;
     public event Action<Exception>? Error;
+    public event Action<ScheduleSnapshot>? WeekChanged;
+    private string _lastWeek = "";
+
+    // Project the current local week through the same makeup-day and bell rules as the desktop.
+    public static DaySchedule[] CurrentWeek(string[][]? week, Catalog? catalog, DateTimeOffset now)
+    {
+        if (week is null) return [];
+        var date = now.LocalDateTime.Date;
+        var monday = date.AddDays(-(((int)date.DayOfWeek + 6) % 7));
+        return Enumerable.Range(0, 7).Select(i => Today(week, catalog, monday.AddDays(i).AddHours(12)))
+            .OfType<DaySchedule>().ToArray();
+    }
 
     public static bool Visible(DisplayItem item, DateTimeOffset now) =>
         item.StartsAt <= now && now < item.EndsAt + (item.Kind == "countdown" ? CountdownLinger : TimeSpan.Zero);
@@ -98,6 +111,12 @@ public sealed class DisplayState(IStateDisplay display, ServerClock clock, Func<
             {
                 _cached = desired; _date = date; _visible = null;
                 _today = Today(desired.Week, desired.Catalog, now);
+                if (!ReferenceEquals(desired, Initial) && WeekChanged is { } publish)
+                {
+                    var week = new ScheduleSnapshot(desired.Week is not null, CurrentWeek(desired.Week, desired.Catalog, now));
+                    var key = JsonSerializer.Serialize(week);
+                    if (key != _lastWeek) { publish(week); _lastWeek = key; }
+                }
                 _birthdays = Celebrations(desired.Birthdays, now);
             }
             var signature = JsonSerializer.Serialize(new { visible, today = _today, birthdays = _birthdays }, Json.Options);

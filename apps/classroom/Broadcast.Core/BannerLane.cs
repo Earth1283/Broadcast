@@ -2,7 +2,7 @@ namespace Broadcast.Core;
 
 // One banner at a time, shown as soon as it is claimed; a newer banner replaces the current one.
 public sealed class BannerLane(IBackend backend, IBannerDisplay display, ReceiptOutbox outbox, ServerClock clock,
-    Func<TimeSpan, CancellationToken, Task>? delay = null)
+    Func<TimeSpan, CancellationToken, Task>? delay = null, AlertReview? review = null)
 {
     public static readonly TimeSpan Duration = TimeSpan.FromSeconds(15);
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -10,6 +10,7 @@ public sealed class BannerLane(IBackend backend, IBannerDisplay display, Receipt
     private readonly object _lock = new();
     private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? Task.Delay;
     private CancellationTokenSource? _current;
+    private CancellationTokenSource? _reviewing;
     public event Action<Exception>? Error;
 
     public void Offer(Delivery item, CancellationToken ct)
@@ -23,6 +24,8 @@ public sealed class BannerLane(IBackend backend, IBannerDisplay display, Receipt
     private async Task PlayAsync(Delivery item, CancellationToken ct)
     {
         var claimed = false;
+        var original = true;
+        using var pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
         CancellationTokenSource? life = null;
         try
         {
@@ -32,6 +35,23 @@ public sealed class BannerLane(IBackend backend, IBannerDisplay display, Receipt
                 if (item.ExpiresAt <= clock.Now) return;
                 claimed = await backend.ClaimAsync(item.DeliveryId, ct);
                 if (!claimed) return;
+                if (review is not null)
+                {
+                    _reviewing?.Cancel();
+                    _reviewing = pending;
+                    _gate.Release();
+                    Delivery? approved;
+                    try { approved = await ReviewedAlert.ResolveAsync(item, review, clock, outbox, pending.Token); }
+                    finally
+                    {
+                        await _gate.WaitAsync(CancellationToken.None);
+                        if (_reviewing == pending) _reviewing = null;
+                    }
+                    if (approved is null) return;
+                    pending.Token.ThrowIfCancellationRequested();
+                    original = approved.Body == item.Body;
+                    item = approved;
+                }
                 if (_current is not null) await _current.CancelAsync();
                 life = _current = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 try { await display.ShowAsync(item, ct); }
@@ -50,6 +70,7 @@ public sealed class BannerLane(IBackend backend, IBannerDisplay display, Receipt
             Report("finished");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { await display.HideAsync(); }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested) { Report("failed"); }
         catch (Exception e)
         {
             if (!claimed) { lock (_lock) _handled.Remove(item.DeliveryId); }
@@ -57,6 +78,9 @@ public sealed class BannerLane(IBackend backend, IBannerDisplay display, Receipt
             Error?.Invoke(e);
         }
         finally { life?.Dispose(); }
-        void Report(string kind, string? error = null) => outbox.Enqueue(new Receipt(item.DeliveryId, kind, clock.Now, error));
+        void Report(string kind, string? error = null)
+        {
+            if (original) outbox.Enqueue(new Receipt(item.DeliveryId, kind, clock.Now, error));
+        }
     }
 }

@@ -1,3 +1,4 @@
+using static Broadcast.Core.RelayText;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Broadcast.Core;
@@ -10,12 +11,26 @@ internal static class LocalState
     private static readonly object LogLock = new();
     public static string Folder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BroadcastClassroom");
     private static string CredentialPath => Path.Combine(Folder, "device.credential");
-    public static ServiceConfig Config()
+    public static ConfigLocation Config { get; } = new(AppContext.BaseDirectory, Folder);
+
+    public static string? SuggestedConfig()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
-        var local = Path.Combine(AppContext.BaseDirectory, "appsettings.local.json");
-        if (File.Exists(local)) path = local;
-        return File.Exists(path) ? JsonSerializer.Deserialize<ServiceConfig>(File.ReadAllText(path), Json.Options)! : new();
+        if (!OperatingSystem.IsWindows()) return null;
+        if (StartupConfig() is { } startup) return startup;
+        var root = ConfigLocation.Beside(@"D:\");
+        return File.Exists(root) ? root : null;
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static string? StartupConfig()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+        if (key?.GetValue("BroadcastClassroom") is not string entry) return null;
+        var exe = entry.TrimStart().Split('"').ElementAtOrDefault(1);
+        if (exe is null || !Path.IsPathFullyQualified(exe) || !Path.GetFileName(exe).Equals("Broadcast.Classroom.exe", StringComparison.OrdinalIgnoreCase)
+            || new Uri(exe).IsUnc || Path.GetDirectoryName(exe) is not { } folder) return null;
+        var path = ConfigLocation.Beside(folder);
+        return File.Exists(path) ? path : null;
     }
 
     public static DeviceCredential? LoadDevice()
@@ -26,7 +41,7 @@ internal static class LocalState
 
     public static void SaveDevice(DeviceCredential device)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("设备绑定仅在 Windows 上保存");
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException(L("设备绑定仅在 Windows 上保存"));
         Directory.CreateDirectory(Folder);
         var bytes = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(device, Json.Options), null, DataProtectionScope.CurrentUser);
         File.WriteAllBytes(CredentialPath + ".tmp", bytes);

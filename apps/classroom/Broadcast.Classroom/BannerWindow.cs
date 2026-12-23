@@ -12,6 +12,7 @@ internal sealed class BannerWindow : ClassroomWindow
     public const double StripHeight = 100;
     private const double EdgeWidth = 3;
     private readonly Border _frame;
+    private int _maxSize = 44;
     internal TextBlock Body { get; }
     internal TextBlock Emoji { get; }
     internal TextBlock Teacher { get; }
@@ -39,10 +40,19 @@ internal sealed class BannerWindow : ClassroomWindow
         SizeChanged += (_, _) => Fit();
     }
 
-    public void Present(Delivery delivery)
+    public void Present(Delivery delivery, RelayProfile? preferences = null)
     {
-        var (emoji, foreground) = BroadcastWindow.Style(delivery.Emotion);
-        Emoji.Text = emoji; Emoji.IsVisible = emoji.Length > 0;
+        var options = preferences ?? new();
+        if (options.BannerPosition is "top" or "bottom") delivery = delivery with { BannerPosition = options.BannerPosition };
+        Height = Math.Clamp(options.BannerHeight, 100, 180);
+        Opacity = Math.Clamp(options.BannerOpacity, 70, 100) / 100d;
+        Body.TextAlignment = options.CenterBanner ? TextAlignment.Center : TextAlignment.Left;
+        _maxSize = Math.Clamp(options.BannerSize, 24, 52);
+        Body.FontWeight = options.Bold ? FontWeight.Bold : FontWeight.Medium;
+        Background = options.LightAlerts ? Brush.Parse("#F8FAFD") : Night;
+        Teacher.Foreground = options.LightAlerts ? Night : Brush.Parse("#D6DEE9");
+        var (emoji, foreground) = BroadcastWindow.Style(delivery.Emotion, options);
+        Emoji.Foreground = foreground; Emoji.Text = emoji; Emoji.IsVisible = emoji.Length > 0;
         Body.Text = delivery.Body; Body.Foreground = foreground;
         Teacher.Text = delivery.TeacherName;
         // A bright line on the edge facing the desktop keeps the strip distinct from dark wallpapers.
@@ -52,7 +62,7 @@ internal sealed class BannerWindow : ClassroomWindow
         {
             var area = screen.WorkingArea;
             Width = area.Width / screen.Scaling;
-            var top = delivery.BannerPosition == "bottom" ? area.Bottom - (int)Math.Ceiling(StripHeight * screen.Scaling) : area.Y;
+            var top = delivery.BannerPosition == "bottom" ? area.Bottom - (int)Math.Ceiling(Height * screen.Scaling) : area.Y;
             Position = new PixelPoint(area.X, top);
         }
         Fit();
@@ -63,8 +73,8 @@ internal sealed class BannerWindow : ClassroomWindow
     {
         Teacher.Measure(Size.Infinity); Emoji.Measure(Size.Infinity);
         var width = Math.Max(100, ClientSize.Width - 72 - Teacher.DesiredSize.Width - 24 - (Emoji.IsVisible ? Emoji.DesiredSize.Width + 16 : 0));
-        var height = StripHeight - 24 - EdgeWidth;
-        double lo = 14, hi = 44;
+        var height = Height - 24 - EdgeWidth;
+        double lo = 14, hi = _maxSize;
         Body.MaxLines = 0;
         while (hi - lo > .5)
         {
@@ -85,8 +95,8 @@ internal sealed class BannerDisplay(BroadcastDisplay alerts) : IBannerDisplay
         ct.ThrowIfCancellationRequested();
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            if (_window is null) { _window = new BannerWindow(); _window.Present(delivery); WindowLayer.ShowPassive(_window); }
-            else _window.Present(delivery);
+            if (_window is null) { _window = new BannerWindow(); _window.Present(delivery, RelayProfile.Load()); WindowLayer.ShowPassive(_window); }
+            else _window.Present(delivery, RelayProfile.Load());
             // A fullscreen broadcast already on screen stays above the strip.
             if (alerts.Current is { } alert) WindowLayer.PlaceBelow(_window, alert);
         });

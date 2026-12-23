@@ -1,5 +1,7 @@
 # API Contract
 
+See the [backend map and Send window guide](BACKEND.md) for client roles, transport routes, and the desktop request editor.
+
 All times are UTC ISO 8601 and all IDs are UUIDs. New fullscreen broadcasts are limited to 200 Unicode code points. Admin status comes from Supabase Auth's `app_metadata.role=admin`. The device UID is `devices.id`, and the active binding is determined by `classrooms.device_id`. Besides 8-1 to 8-6 and 9-1 to 9-7 there is a `Test` classroom for testing; broadcasts, display items and file transfers can target both grades in a single request, including Test for the maintainer, and the teacher app hides it and everything sent only there from every account but the maintainer.
 
 ## Edge Function
@@ -9,6 +11,8 @@ Endpoint: `POST /functions/v1/broadcast-api`, with `Authorization: Bearer <acces
 | action | Other request parameters | Result |
 | --- | --- | --- |
 | `register-device` | `classroom_id`, `name` | Supabase `session`, `classroom_id`, and the device's fixed login `credential` (`id`, `email`, `password`) |
+| `claim-homeroom` | `classroom_id`, `password` | Session for the newly claimed homeroom account |
+| `claim-director` | `grade`, `password` | Session for the newly claimed grade director account |
 
 `register-device` is admin-only. Broadcasts are sent through the `create_broadcast` RPC below: a banner must have a body of at most 80 characters, `repeat_count` 0 and `auto_close` true, and requests are deduplicated by `p_id`, so a retry of the same logical request must keep its ID and an explicit resend uses a new one. Neither the Edge Function nor the database generates, stores or returns audio.
 
@@ -90,6 +94,8 @@ Every item starts when it is created (`starts_at` is the server time), unless `p
 ## Screen previews
 
 Both device responses include `preview`, either null or `{classroom, since, windows: [{starts_at, ends_at}]}`. The server computes today's gaps between consecutive bells in Shanghai time, including lunch and applying the classroom's weekend override. Hiding the timetable or desktop overlay does not change the capture schedule.
+
+Campus Relay's preview choice controls the source for the current window. Live mode captures the primary screen. File and folder modes sample selected local images or videos and add a `MEDIA PREVIEW` label. The Status window shows the current source and the last successful upload for that choice.
 
 Every 30 seconds during a gap the receiver compares the encoded JPEG with the last successful upload in memory. It overwrites `screen-previews/<classroom>.jpg` only on change. The current receiver scales screenshots to at most 768 × 432 and limits them to 128 KiB, lowering JPEG quality if necessary. The private bucket retains its 192 KiB limit for older receivers. Storage policies check the binding, switch and time window for device upserts. While the monitoring page is visible, it checks versions for an enabled selection and downloads only the selected classroom's changed screenshot using authenticated storage. All teachers can view enabled previews; disabling previews or changing the binding revokes teacher access. The object remains until overwritten and an older timestamp cannot satisfy a new enablement.
 

@@ -1,1 +1,8 @@
-<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <ItemGroup><EmbeddedResource Include="Locales/*.json" /></ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Broadcast.Classroom" />
+    <InternalsVisibleTo Include="CampusRelay" />
+    <InternalsVisibleTo Include="Broadcast.Visual.Tests" />
+  </ItemGroup>
+</Project>

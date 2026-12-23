@@ -2,17 +2,27 @@ namespace Broadcast.Core;
 
 public sealed class BindingRevokedException() : Exception("设备已解绑，请重新设置");
 
-public sealed class ReceiverService(BackendClient backend, DeliveryQueue queue, ReceiptOutbox outbox, ServerClock clock, DisplayState display, FileTransferReceiver files, Func<byte[]>? capture = null)
+public sealed class ReceiverService(BackendClient backend, DeliveryQueue queue, ReceiptOutbox outbox, ServerClock clock, DisplayState display, FileTransferReceiver files, PreviewUploader? preview = null)
 {
     private volatile PreviewPlan? _preview;
+    private volatile bool _previewOnline;
 
-    private async Task PreviewLoop(Func<byte[]> screenshot, CancellationToken ct)
+    private void UpdatePreview(PreviewPlan? plan)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
-        var uploader = new PreviewUploader(screenshot, backend.UploadPreviewAsync);
+        _preview = plan;
+        preview?.UpdateRequest(plan, clock.Now);
+    }
+
+    private async Task PreviewLoop(PreviewUploader uploader, CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         while (await timer.WaitForNextTickAsync(ct))
         {
-            try { await uploader.TickAsync(_preview, clock.Now, ct); }
+            try
+            {
+                uploader.UpdateRequest(_preview, clock.Now);
+                if (_previewOnline) await uploader.TickAsync(clock.Now, ct);
+            }
             catch (Exception e) when (!ct.IsCancellationRequested) { Report(e); }
         }
     }
@@ -25,6 +35,7 @@ public sealed class ReceiverService(BackendClient backend, DeliveryQueue queue, 
     private FileTransferBatch? _recoveredFiles;
     private int _filesChanged;
     public event Action<string>? StatusChanged;
+    public event Action<bool>? ConnectivityChanged;
     public event Action? BindingRevoked;
     public event Action<Exception>? Error;
     public async Task RunAsync(CancellationToken ct)
@@ -32,7 +43,7 @@ public sealed class ReceiverService(BackendClient backend, DeliveryQueue queue, 
         using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
         outbox.Changed += SignalFlush;
         queue.Error += Report;
-        var previews = capture is null ? Task.CompletedTask : PreviewLoop(capture, life.Token);
+        var previews = preview is null ? Task.CompletedTask : PreviewLoop(preview, life.Token);
         var playback = queue.RunAsync(life.Token);
         var syncing = RunWorkAsync(_work, queue.SyncAsync, life.Token);
         var flushing = RunWorkAsync(_flushWork, token => outbox.FlushAsync(backend, token), life.Token);
@@ -48,16 +59,17 @@ public sealed class ReceiverService(BackendClient backend, DeliveryQueue queue, 
             {
                 try
                 {
-                    _preview = null;
                     StatusChanged?.Invoke("正在连接");
                     await new RealtimeConnection(backend).RunAsync(Signal, SignalDisplay, async token =>
                     {
                         var state = await backend.RpcAsync<Heartbeat>("device_heartbeat", new { p_connected = true }, token);
                         clock.Sync(state.ServerNow);
                         if (!state.Active) throw new BindingRevokedException();
-                        _preview = state.Preview;
+                        UpdatePreview(state.Preview);
+                        _previewOnline = true;
                         if (state.Display is not null) await display.UpdateAsync(state.Display, state.Schedule, state.Birthdays, token, state.Catalog);
                         attempt = 0;
+                        ConnectivityChanged?.Invoke(true);
                         StatusChanged?.Invoke(state.ClassroomId + " · 在线");
                     }, life.Token, SignalFiles, SignalRecovery);
                 }
@@ -67,6 +79,9 @@ public sealed class ReceiverService(BackendClient backend, DeliveryQueue queue, 
                 catch (OperationCanceledException) when (life.IsCancellationRequested) { return; }
                 catch (Exception e)
                 {
+                    _previewOnline = false;
+                    preview?.Suspend();
+                    ConnectivityChanged?.Invoke(false);
                     Report(e); StatusChanged?.Invoke("连接中断，正在重连");
                     await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(10_000, 1000 * Math.Pow(2, Math.Min(attempt++, 4))) + Random.Shared.Next(300)), life.Token);
                 }
@@ -133,7 +148,7 @@ public sealed class ReceiverService(BackendClient backend, DeliveryQueue queue, 
     {
         var state = await backend.RpcAsync<DisplayBatch>("display_state", new { }, ct);
         clock.Sync(state.ServerNow);
-        _preview = state.Preview;
+        UpdatePreview(state.Preview);
         await display.UpdateAsync(state.Items, state.Schedule, state.Birthdays, ct, state.Catalog);
     }
 }

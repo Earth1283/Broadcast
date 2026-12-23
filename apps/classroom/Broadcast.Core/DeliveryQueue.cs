@@ -1,7 +1,7 @@
 namespace Broadcast.Core;
 
 public sealed class DeliveryQueue(IBackend backend, IDisplay display, ISpeechSynthesizer speech, IAudioPlayer audio, ReceiptOutbox outbox,
-    ServerClock clock, BannerLane banners, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    ServerClock clock, BannerLane banners, Func<TimeSpan, CancellationToken, Task>? delay = null, AlertReview? review = null, Func<RelayProfile>? preferences = null)
 {
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly SemaphoreSlim _sync = new(1, 1);
@@ -75,7 +75,8 @@ public sealed class DeliveryQueue(IBackend backend, IDisplay display, ISpeechSyn
                 outbox.Enqueue(new Receipt(item.DeliveryId, "failed", clock.Now, "开始前广播已过期"));
                 return true;
             }
-            await PlayAsync(item, ct);
+            var approved = review is null ? item : await ReviewedAlert.ResolveAsync(item, review, clock, outbox, ct);
+            if (approved is not null) await PlayAsync(approved, ct, approved.Body == item.Body);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception e)
@@ -111,7 +112,7 @@ public sealed class DeliveryQueue(IBackend backend, IDisplay display, ISpeechSyn
         }
     }
 
-    private async Task PlayAsync(Delivery item, CancellationToken ct)
+    private async Task PlayAsync(Delivery item, CancellationToken ct, bool original)
     {
         try
         {
@@ -119,7 +120,9 @@ public sealed class DeliveryQueue(IBackend backend, IDisplay display, ISpeechSyn
             Report("displayed");
             var shownAt = System.Diagnostics.Stopwatch.GetTimestamp();
             var played = false;
-            if (item.RepeatCount > 0)
+            var repeats = preferences?.Invoke().Repeats(item.RepeatCount, clock.Now) ?? item.RepeatCount;
+            if (item.RepeatCount > 0 && repeats == 0) Report("audio_failed");
+            if (repeats > 0)
             {
                 try
                 {
@@ -127,7 +130,7 @@ public sealed class DeliveryQueue(IBackend backend, IDisplay display, ISpeechSyn
                     timeout.CancelAfter(TimeSpan.FromSeconds(10));
                     var bytes = await speech.SynthesizeAsync(item.Body, item.VoiceType, timeout.Token);
                     var started = false;
-                    for (var repeat = 0; repeat < item.RepeatCount; repeat++)
+                    for (var repeat = 0; repeat < repeats; repeat++)
                         await audio.PlayAsync(bytes, () => { if (!started) { Report("playing"); started = true; } }, ct);
                     Report("played"); played = true;
                 }
@@ -143,6 +146,9 @@ public sealed class DeliveryQueue(IBackend backend, IDisplay display, ISpeechSyn
             Report("finished");
         }
         finally { await display.HideAsync(); }
-        void Report(string kind, string? error = null) => outbox.Enqueue(new Receipt(item.DeliveryId, kind, clock.Now, error));
+        void Report(string kind, string? error = null)
+        {
+            if (original) outbox.Enqueue(new Receipt(item.DeliveryId, kind, clock.Now, error));
+        }
     }
 }

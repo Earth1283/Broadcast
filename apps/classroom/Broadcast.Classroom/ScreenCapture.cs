@@ -1,3 +1,4 @@
+using static Broadcast.Core.RelayText;
 using System.Runtime.InteropServices;
 using SkiaSharp;
 
@@ -10,33 +11,27 @@ internal static class ScreenCapture
     {
         var width = GetSystemMetrics(0);
         var height = GetSystemMetrics(1);
-        if (width <= 0 || height <= 0) throw new IOException("屏幕尺寸无效");
+        if (width <= 0 || height <= 0) throw new IOException(L("屏幕尺寸无效"));
         var scale = Math.Min(768d / width, 432d / height);
         var w = (int)Math.Round(width * scale);
         var h = (int)Math.Round(height * scale);
         var screen = GetDC(0);
-        if (screen == 0) throw new IOException("无法读取屏幕");
+        if (screen == 0) throw new IOException(L("无法读取屏幕"));
         var dc = CreateCompatibleDC(screen);
         var bitmap = CreateCompatibleBitmap(screen, w, h);
         try
         {
-            if (dc == 0 || bitmap == 0) throw new IOException("无法创建预览图");
+            if (dc == 0 || bitmap == 0) throw new IOException(L("无法创建预览图"));
             var old = SelectObject(dc, bitmap);
-            if (old == 0) throw new IOException("无法选择位图");
+            if (old == 0) throw new IOException(L("无法选择位图"));
             SetStretchBltMode(dc, 4); // HALFTONE
             var copied = StretchBlt(dc, 0, 0, w, h, screen, 0, 0, width, height, 0x40CC0020);
             SelectObject(dc, old);
             using var pixels = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque);
             var header = new BitmapHeader { Size = 40, Width = w, Height = -h, Planes = 1, Bits = 32 };
             if (!copied || GetDIBits(dc, bitmap, 0, h, pixels.GetPixels(), ref header, 0) != h)
-                throw new IOException("屏幕截图失败");
-            // Keep even unusually detailed screens within the preview budget.
-            for (var quality = 52; quality >= 2; quality -= 10)
-            {
-                using var data = pixels.Encode(SKEncodedImageFormat.Jpeg, quality);
-                if (data.Size <= 128 * 1024) return data.ToArray();
-            }
-            throw new IOException("屏幕预览图过大");
+                throw new IOException(L("屏幕截图失败"));
+            return Encode(pixels);
         }
         finally
         {
@@ -44,6 +39,16 @@ internal static class ScreenCapture
             DeleteDC(dc);
             ReleaseDC(0, screen);
         }
+    }
+
+    public static byte[] Encode(SKBitmap pixels)
+    {
+        for (var quality = 52; quality >= 2; quality -= 10)
+        {
+            using var data = pixels.Encode(SKEncodedImageFormat.Jpeg, quality);
+            if (data.Size <= 128 * 1024) return data.ToArray();
+        }
+        throw new IOException(L("屏幕预览图过大"));
     }
 
     [StructLayout(LayoutKind.Sequential, Size = 40)]

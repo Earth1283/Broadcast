@@ -10,8 +10,344 @@ using Broadcast.Core;
 AppBuilder.Configure<Application>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
 // Use the production theme so ScrollViewer templates, viewports and interaction are exercised, not just raw measurement.
 Application.Current!.Styles.Add(new Avalonia.Themes.Fluent.FluentTheme());
+foreach (var weight in new[] { FontWeight.Normal, FontWeight.Bold })
+{
+    if (!FontManager.Current.TryGetGlyphTypeface(new Typeface(ClassroomWindow.Font, weight: weight), out var face)
+        || face.FamilyName != "Noto Sans SC" || face.Weight != weight
+        || "教室课表、隐私和值日".Any(character => !face.TryGetGlyph(character, out _)))
+        throw new Exception($"Missing bundled Simplified Chinese glyphs at weight {weight}");
+}
+Console.WriteLine("PASS bundled Noto Sans SC regular and bold glyphs");
 var output = args.Length > 0 ? args[0] : Path.Combine(Path.GetTempPath(), "broadcast-visual-tests");
 Directory.CreateDirectory(output);
+var openedSettings = false;
+var statusWindow = new StatusWindow(() => ("8-1 在线", true), () => [("学校服务器", "school.example"), ("待发送回执", "0")], () => openedSettings = true);
+statusWindow.Show(); Dispatcher.UIThread.RunJobs();
+if (!statusWindow.GetVisualDescendants().OfType<TextBlock>().Any(b => b.Text == "school.example")) throw new Exception("Missing status details");
+statusWindow.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "打开设置")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+if (!openedSettings) throw new Exception("Status settings link failed");
+statusWindow.Close();
+var previewFolder = Directory.CreateTempSubdirectory("relay-previews-");
+try
+{
+    var path = Path.Combine(previewFolder.FullName, "校园.mp4");
+    File.WriteAllBytes(path, [1]);
+    var preferences = new PreviewPreferences(previewFolder.FullName, Guid.NewGuid());
+    var uploader = new PreviewUploader((_, _, _) => Task.FromResult<byte[]>([1]), (_, _, _) => Task.CompletedTask, preferences.ChoiceFor);
+    var now = DateTimeOffset.UtcNow;
+    var plan = new PreviewPlan("8-1", now, [new(now, now.AddMinutes(10))]);
+    bool online = true;
+    string? picked = path;
+    TaskCompletionSource<string?>? deferredPicker = null;
+    var window = new PreviewConsentWindow(uploader, preferences, prompt: false, choice => uploader.ChangeDefault(preferences, choice),
+        () => online, _ => deferredPicker?.Task ?? Task.FromResult<string?>(picked));
+    window.Show();
+    Dispatcher.UIThread.RunJobs();
+
+    Button FindPreviewButton(string label) => window.GetVisualDescendants().OfType<Button>()
+        .Single(button => Equals(button.Content, label) && button.IsEffectivelyVisible);
+    void PressPreview(string label)
+    {
+        FindPreviewButton(label).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+    }
+    bool PreviewText(string text) => window.GetVisualDescendants().OfType<TextBlock>()
+        .Any(block => block.IsEffectivelyVisible && block.Text?.Contains(text, StringComparison.Ordinal) == true);
+    void CheckPreview(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
+
+    using (var screenshot = window.CaptureRenderedFrame()) screenshot?.Save(Path.Combine(output, "relay-preview-default.png"));
+    var option = window.GetVisualDescendants().OfType<ComboBox>().Single();
+    CheckPreview(option.SelectedIndex == 0 && PreviewText("当前没有屏幕预览请求"), "Missing idle preview state");
+    option.SelectedIndex = 2;
+    CheckPreview(!FindPreviewButton("保存默认选项").IsEnabled, "Media default could be saved before picking a file");
+    PressPreview("选择默认媒体文件");
+    CheckPreview(PreviewText(path) && FindPreviewButton("保存默认选项").IsEnabled, "File picker did not update the default draft");
+    option.SelectedIndex = 3;
+    picked = previewFolder.FullName;
+    PressPreview("选择默认媒体文件夹");
+    option.SelectedIndex = 2;
+    Dispatcher.UIThread.RunJobs();
+    CheckPreview(PreviewText(path), "Changing default modes discarded the uncommitted file path");
+    picked = null;
+    PressPreview("选择默认媒体文件");
+    CheckPreview(PreviewText(path) && preferences.DefaultChoice is null, "Canceling the picker changed the draft or wrote settings");
+
+    uploader.UpdateRequest(plan, now);
+    window.Update(uploader.Status);
+    Dispatcher.UIThread.RunJobs();
+    var allow = FindPreviewButton("允许实时屏幕");
+    window.Update(uploader.Status with { Error = "test error" });
+    Dispatcher.UIThread.RunJobs();
+    CheckPreview(ReferenceEquals(allow, FindPreviewButton("允许实时屏幕")), "A preview refresh replaced the selection controls");
+
+    deferredPicker = new();
+    PressPreview("选择图片或视频");
+    CheckPreview(!FindPreviewButton("允许实时屏幕").IsEffectivelyEnabled, "Request controls stayed active while the native picker was open");
+    var next = plan with { Since = now.AddSeconds(1) };
+    uploader.UpdateRequest(next, now);
+    window.Update(uploader.Status);
+    deferredPicker.SetResult(path);
+    Dispatcher.UIThread.RunJobs();
+    CheckPreview(uploader.Status.Choice is null, "A file picked for an earlier request affected a new request");
+    deferredPicker = null;
+    picked = path;
+    PressPreview("选择图片或视频");
+    CheckPreview(window.IsVisible && PreviewText("本地视频帧（校园.mp4）") && PreviewText("等待首次上传"),
+        "The management window did not show the selected video and pending upload");
+    CheckPreview(PreviewSource.Label(new(PreviewMode.File, "校园.PNG")) == "本地图片" &&
+        PreviewSource.Label(new(PreviewMode.Folder, previewFolder.FullName)) == "本地媒体文件夹",
+        "Preview labels did not distinguish local images and folders");
+
+    uploader.TickAsync(now, default).GetAwaiter().GetResult();
+    var stop = FindPreviewButton("停止共享");
+    window.Update(uploader.Status);
+    CheckPreview(PreviewText("正在共享预览") && ReferenceEquals(stop, FindPreviewButton("停止共享")),
+        "Successful upload did not update the activity while preserving the controls");
+    online = false;
+    window.Update(uploader.Status);
+    CheckPreview(PreviewText("离线，预览已暂停"), "The preview still showed active upload while offline");
+    online = true;
+    window.Update(uploader.Status);
+    Dispatcher.UIThread.RunJobs();
+    using (var screenshot = window.CaptureRenderedFrame()) screenshot?.Save(Path.Combine(output, "relay-preview-active.png"));
+
+    PressPreview("保存默认选项");
+    CheckPreview(preferences.DefaultChoice == new PreviewChoice(PreviewMode.File, path) &&
+        !FindPreviewButton("保存默认选项").IsEnabled, "Saving the default did not persist the selected file or clear the draft");
+    PressPreview("停止共享");
+    CheckPreview(uploader.Status.Choice?.Mode == PreviewMode.Decline && PreviewText("已拒绝本次请求"),
+        "Stop sharing did not update the current request");
+    PressPreview("允许实时屏幕");
+    CheckPreview(PreviewText("实时主屏幕截图") && PreviewText("等待首次上传") && !PreviewText("本地视频帧"),
+        "Changing the source left stale video or upload status in the window");
+    window.CloseForReceiverStop();
+
+    File.Delete(path);
+    var future = next with { Since = now.AddSeconds(2) };
+    uploader.UpdateRequest(future, now);
+    CheckPreview(uploader.Status.Choice is null, "Missing saved media did not fall back to asking");
+    var prompt = new PreviewConsentWindow(uploader, preferences, prompt: true, _ => { });
+    prompt.Show();
+    Dispatcher.UIThread.RunJobs();
+    uploader.UpdateRequest(null, now);
+    prompt.Update(uploader.Status);
+    CheckPreview(!prompt.IsVisible, "Expired automatic consent prompt stayed on screen");
+
+    uploader.UpdateRequest(future, now);
+    var stopping = new PreviewConsentWindow(uploader, preferences, prompt: true, _ => { });
+    stopping.Show();
+    stopping.CloseForReceiverStop();
+    CheckPreview(uploader.Status.Choice is null, "Stopping the receiver recorded an operator decision");
+    var dismissed = new PreviewConsentWindow(uploader, preferences, prompt: true, _ => { });
+    dismissed.Show();
+    dismissed.Close();
+    CheckPreview(uploader.Status.Choice?.Mode == PreviewMode.Ignore, "Closing an unanswered prompt did not record Ignore");
+    Console.WriteLine("PASS preview source, persistent draft, picker rollover, upload state, and prompt dismissal");
+}
+finally { previewFolder.Delete(recursive: true); }
+var sendConfig = new ServiceConfig("https://school.example", "fixture");
+using (var deviceBackend = new BackendClient(sendConfig, device: new DeviceCredential("device-id", "device@test.local", "fixture")))
+{
+    RelayText.UseLanguage("en-US");
+    var sendWindow = new SendWindow(sendConfig, deviceBackend);
+    sendWindow.Show();
+    Dispatcher.UIThread.RunJobs();
+    var selectors = sendWindow.GetVisualDescendants().OfType<ComboBox>().ToArray();
+    var send = sendWindow.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "Send request"));
+    var request = sendWindow.GetVisualDescendants().OfType<TextBox>()
+        .Single(box => Avalonia.Automation.AutomationProperties.GetName(box) == "Request JSON");
+    if (!send.IsEnabled || (selectors[1].SelectedItem as RpcRequest)?.Name != "display_state")
+        throw new Exception("Send window did not default to the device read operation");
+    request.Text = "{  }";
+    selectors[0].SelectedIndex = 1;
+    Dispatcher.UIThread.RunJobs();
+    if (send.IsEnabled || (selectors[1].SelectedItem as RpcRequest)?.Name != "classroom_status")
+        throw new Exception("Teacher requests were not gated by sign-in");
+    selectors[1].SelectedItem = RpcRequests.TeacherAccount.Single(operation => operation.Label == "create_broadcast · banner");
+    Dispatcher.UIThread.RunJobs();
+    foreach (var operation in RpcRequests.Device.Concat(RpcRequests.TeacherAccount))
+        new RequestForm(_ => { }).Build(operation, operation.Example());
+    TextBox Field(string key) => sendWindow.GetVisualDescendants().OfType<TextBox>()
+        .Single(box => Avalonia.Automation.AutomationProperties.GetName(box) == key);
+    Field("p_body").Text = "Hello";
+    if (!request.Text!.Contains("Hello")) throw new Exception("Form did not update JSON");
+    request.Text = request.Text.Replace("Hello", "Welcome");
+    Dispatcher.UIThread.RunJobs();
+    if (Field("p_body").Text != "Welcome") throw new Exception("JSON did not update form");
+    var addRoom = sendWindow.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "+ Add item"));
+    addRoom.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+    Dispatcher.UIThread.RunJobs();
+    Field("p_classrooms[1]").Text = "8-2";
+    if (!request.Text!.Contains("8-2")) throw new Exception("Array editing failed");
+    var tabs = sendWindow.GetVisualDescendants().OfType<TabControl>().Single();
+    tabs.SelectedIndex = 1;
+    Dispatcher.UIThread.RunJobs();
+    if (request.Text?.Contains("p_banner_position") != true ||
+        !sendWindow.GetVisualDescendants().OfType<TextBox>().Any(box => box.Text?.Contains("additionalProperties") == true))
+        throw new Exception("Send window is missing its example or schema");
+    tabs.SelectedIndex = 0;
+    Dispatcher.UIThread.RunJobs();
+    using (var frame = sendWindow.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "relay-send.png"));
+    selectors[0].SelectedIndex = 0;
+    if (request.Text != "{  }") throw new Exception("Switching identity discarded an edited device request");
+    var map = new TopologyWindow(sendConfig, null, "device-id");
+    map.Show();
+    map.Display(new ClassroomStatus(DateTimeOffset.Now, [new("8-1", "device-id", "Demo", null, true),
+        new("8-2", null, null, null, false)]), "device-id");
+    Dispatcher.UIThread.RunJobs();
+    if (!map.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("Demo") == true))
+        throw new Exception("Missing topology device");
+    using (var frame = map.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "relay-topology.png"));
+    map.Close();
+    sendWindow.Close();
+    RelayText.UseLanguage("zh-CN");
+    Console.WriteLine("PASS Send operation selection, request draft, schema, and teacher sign-in gate");
+}
+var importFolder = Directory.CreateTempSubdirectory("relay-import-");
+try
+{
+    var path = Path.Combine(importFolder.FullName, "appsettings.json");
+    var config = new ServiceConfig("https://school.example", "anon", "admin@example.org",
+        new TencentTtsConfig("demo", "secret-value"));
+    void SaveConfig(ServiceConfig value) => File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(value, Json.Options));
+    SaveConfig(config);
+    var location = new ConfigLocation(importFolder.FullName, importFolder.FullName);
+    var setup = new SetupWindow(new(), null, location: location, suggest: () => path);
+    ServiceConfig? selected = null;
+    setup.ConfigSelected += value => selected = value;
+    setup.Show(); Dispatcher.UIThread.RunJobs();
+    Button Find(string label) => setup.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, label));
+    void Press(string label)
+    {
+        Find(label).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+    }
+    void Capture(string name)
+    {
+        if (setup.GetVisualDescendants().OfType<TextBlock>().Any(b => b.Text?.Contains("secret-value") == true))
+            throw new Exception("Import disclosed a secret");
+        using var frame = setup.CaptureRenderedFrame();
+        frame?.Save(Path.Combine(output, name + ".png"));
+    }
+    Capture("relay-import");
+    SaveConfig(config with { SupabaseUrl = "https://changed.example" });
+    Press("连接校园广播");
+    if (selected != null) throw new Exception("Accepted changed config");
+    Press("选择其他位置");
+    Press("稍后设置");
+    SaveConfig(config);
+    setup = new SetupWindow(new(), null, location: location, suggest: () => path);
+    setup.ConfigSelected += value => selected = value;
+    setup.Show(); Dispatcher.UIThread.RunJobs();
+    Press("连接校园广播");
+    if (selected != config || location.Load() != config) throw new Exception("Failed to save selection");
+    setup = new SetupWindow(config, new DeviceCredential("test", "demo", "dummy"), location: location);
+    setup.Show();
+    setup.ShowConnection();
+    setup.ConnectionStatus("8-1 在线", online: true);
+    Dispatcher.UIThread.RunJobs();
+    Capture("relay-online");
+    Press("关闭窗口，保持后台运行");
+    setup = new SetupWindow(new(), null, location: location, suggest: () => null);
+    setup.Show(); Dispatcher.UIThread.RunJobs();
+    Capture("relay-browse");
+    Press("稍后设置");
+    Console.WriteLine("PASS one-click import, file change rejection, online status and fallback");
+}
+finally { importFolder.Delete(true); }
+var languageExample = new Delivery(Guid.NewGuid(), Guid.NewGuid(), "请班长领取材料", DateTimeOffset.UtcNow,
+    DateTimeOffset.UtcNow.AddSeconds(30), "王老师");
+foreach (var (locale, _) in RelayText.Languages)
+{
+    RelayText.UseLanguage(locale);
+    var localizedReview = new ReviewWindow(languageExample, new ServerClock());
+    localizedReview.Show();
+    Dispatcher.UIThread.RunJobs();
+    var cancelText = locale.StartsWith("en", StringComparison.Ordinal) ? "Cancel display" : "取消显示";
+    if (localizedReview.Message.Text != languageExample.Body ||
+        !localizedReview.GetVisualDescendants().OfType<Button>().Any(button => Equals(button.Content, cancelText)))
+        throw new Exception($"Review labels or original school message were incorrect for {locale}");
+    if (locale == "en-US")
+    {
+        using var preview = localizedReview.CaptureRenderedFrame();
+        preview?.Save(Path.Combine(output, "review-en.png"));
+    }
+    localizedReview.Dismiss();
+}
+RelayText.UseLanguage("zh-CN");
+Console.WriteLine("PASS localized review in all four languages with original school text");
+
+foreach (var action in new[] { "timeout", "cancel", "edit", "draft" })
+{
+    var alert = new Delivery(Guid.NewGuid(), Guid.NewGuid(), "请各班班长到大厅领取材料", DateTimeOffset.UtcNow,
+        DateTimeOffset.UtcNow.AddSeconds(30), "王老师");
+    var prompt = new ReviewWindow(alert, new ServerClock());
+    prompt.Show(); Dispatcher.UIThread.RunJobs();
+    void Click(string text)
+    {
+        prompt.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, text))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+    }
+    prompt.Tick(TimeSpan.FromSeconds(14.9));
+    if (prompt.Answer.IsCompleted) throw new Exception("Review elapsed early");
+    if (action == "cancel") Click("取消显示");
+    if (action is "edit" or "draft")
+    {
+        Click("修改");
+        prompt.Message.Text = "修改后的内容";
+        Dispatcher.UIThread.RunJobs();
+        if (action == "edit") Click("确认修改");
+    }
+    if (action == "timeout")
+    {
+        prompt.Tick(TimeSpan.Zero);
+        using var preview = prompt.CaptureRenderedFrame();
+        preview?.Save(Path.Combine(output, "review.png"));
+    }
+    prompt.Tick(TimeSpan.FromSeconds(15));
+    if (!prompt.Answer.IsCompletedSuccessfully || prompt.Answer.Result != (action switch
+        { "cancel" => null, "edit" => "修改后的内容", _ => alert.Body }))
+        throw new Exception("Unexpected review result: " + action);
+    prompt.Dismiss();
+}
+Console.WriteLine("PASS review: timeout, draft, cancel and confirm");
+var privacyAlert = new Delivery(Guid.NewGuid(), Guid.NewGuid(), "请查看课表", DateTimeOffset.UtcNow,
+    DateTimeOffset.UtcNow.AddSeconds(30), "王老师");
+var cancellationOff = new RelayProfile { CancelInReview = false };
+var privatePrompt = new ReviewWindow(privacyAlert, new ServerClock(), cancellationOff);
+privatePrompt.Show();
+Dispatcher.UIThread.RunJobs();
+var cancelAction = privatePrompt.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "取消显示"));
+if (cancelAction.IsVisible) throw new Exception("Disabled cancellation was visible in review");
+cancelAction.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+if (privatePrompt.Answer.IsCompleted) throw new Exception("Disabled cancellation was still actionable");
+privatePrompt.Dismiss();
+
+var reviewPolicy = new RelayProfile();
+var reviewPrivacy = new BroadcastReview(new ServerClock(), () => reviewPolicy);
+var pendingReview = reviewPrivacy.AskAsync(privacyAlert, default);
+Dispatcher.UIThread.RunJobs();
+if (pendingReview.IsCompleted) throw new Exception("Enabled review bypassed its prompt");
+reviewPolicy = reviewPolicy with { ReviewEnabled = false };
+reviewPrivacy.ApplyPrivacy(reviewPolicy);
+var reviewDeadline = DateTime.UtcNow.AddSeconds(3);
+while (!pendingReview.IsCompleted && DateTime.UtcNow < reviewDeadline)
+{
+    Dispatcher.UIThread.RunJobs();
+    Thread.Sleep(1);
+}
+if (!pendingReview.IsCompletedSuccessfully || pendingReview.Result != privacyAlert.Body)
+    throw new Exception("Review bypass did not show the waiting original");
+var bannerBypass = reviewPrivacy.AskAsync(privacyAlert with { Style = "banner" }, default);
+Dispatcher.UIThread.RunJobs();
+if (!bannerBypass.IsCompletedSuccessfully || bannerBypass.Result != privacyAlert.Body)
+    throw new Exception("Review bypass did not apply to a new banner");
+Console.WriteLine("PASS broadcast privacy: disable cancellation and bypass waiting or incoming review");
+
 foreach (var (name, body, emotion, width, height) in new[]
 {
     ("long", string.Concat(Enumerable.Repeat("请同学们整理好课本，保持教室安静。", 16)), "sad", 1366, 768),
@@ -304,7 +640,7 @@ orderedBoard.Present([Item("board", new DisplayContent("顺序测试", ["第三�
 orderedBoard.Show(); Dispatcher.UIThread.RunJobs();
 var boardTexts = orderedBoard.Boards.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
 if (!boardTexts.Where(t => new[] { "第三条先", "第一条中", "第二条后" }.Contains(t)).SequenceEqual(new[] { "第三条先", "第一条中", "第二条后" })
-    || !boardTexts.Any(t => t?.StartsWith("李老师 · ") == true))
+    || !boardTexts.Any(t => t?.StartsWith("李老师，") == true))
     throw new Exception("board: received entry order or teacher name changed");
 orderedBoard.Dismiss();
 Console.WriteLine("PASS board: received entry ordering and teacher name");
@@ -343,9 +679,13 @@ schedule.Present(new DaySchedule(monday, mondayLessons));
 schedule.Show(); Dispatcher.UIThread.RunJobs();
 if (schedule.PointerPosition is not { } ptr || Math.Abs(ptr - 0.5) > 0.02)
     throw new Exception("schedule: live pointer did not reflect the clock");
-TextBlock Cell(int row, int index) => ((Border)schedule.Rows.Children[row]).Child switch { Viewbox v => (TextBlock)v.Child!, var c => (TextBlock)((StackPanel)c!).Children[index] };
+TextBlock Cell(int row, int index) =>
+    (TextBlock)((StackPanel)((Viewbox)((Border)schedule.Rows.Children[row]).Child!).Child!).Children[index];
+var firstLesson = (Border)schedule.Rows.Children[1];
+if (firstLesson.Background is null || Cell(0, 1).Text != "上课中，剩余 20 分钟")
+    throw new Exception("schedule: current lesson or time remaining missing");
 var lunch = (Border)schedule.Rows.Children[5];
-if (schedule.Topmost || schedule.ShowInTaskbar || schedule.Rows.Children.Count != 10 || Cell(0, 0).Text != "10/12 Monday"
+if (schedule.Topmost || schedule.ShowInTaskbar || schedule.Rows.Children.Count != 10 || Cell(0, 0).Text != "10月12日  周一"
     || Cell(5, 0).Text != "午餐 Lunch" || lunch.Background is null || Cell(1, 1).Text != "8:30–9:10" || Cell(5, 1).Text != "11:50–12:40")
     throw new Exception("schedule: header, rows, times or lunch row failed");
 // 8-4's Wednesday: four lessons, lunch, five more; its last break is 10 minutes, so the 9th lesson starts 5 minutes earlier than any other day.
@@ -357,9 +697,13 @@ if (!Clock(DayOfWeek.Monday).EndsWith("15:25-16:05 16:20-17:00")) throw new Exce
 if (schedule.RowHeight < 40) throw new Exception("schedule: rows must fill the column readably");
 using (var frame = schedule.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "schedule.png"));
 scheduleClock.Sync(AtTime(12, 15)); schedule.Tick();
+if (firstLesson.Background is not null || Cell(0, 1).Text != "休息中，剩余 25 分钟")
+    throw new Exception("schedule: lunch status failed");
 AvaloniaHeadlessPlatform.ForceRenderTimerTick(); Dispatcher.UIThread.RunJobs();
 using (var frame = schedule.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "schedule-lunch.png"));
 scheduleClock.Sync(AtTime(9, 17)); schedule.Tick();
+if (firstLesson.Background is not null || Cell(0, 1).Text != "下一节  9:25")
+    throw new Exception("schedule: break status failed: " + Cell(0, 1).Text);
 AvaloniaHeadlessPlatform.ForceRenderTimerTick(); Dispatcher.UIThread.RunJobs();
 using (var frame = schedule.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "schedule-break.png"));
 scheduleClock.Sync(AtTime(8, 50));
@@ -368,13 +712,19 @@ schedule.Present(new DaySchedule(monday, Lessons(DayOfWeek.Monday, "english", "m
 schedule.Place(top: 560); Dispatcher.UIThread.RunJobs();
 foreach (var row in schedule.Rows.Children.OfType<Border>().Skip(1))
 {
-    row.Child!.Measure(Size.Infinity);
+    if (row.Child is null) throw new Exception("schedule: missing lesson");
     if (row.Child.DesiredSize.Height > schedule.RowHeight) throw new Exception($"schedule: a {schedule.RowHeight}px row overflows");
 }
 AvaloniaHeadlessPlatform.ForceRenderTimerTick(); Dispatcher.UIThread.RunJobs();
 using (var frame = schedule.CaptureRenderedFrame()) frame?.Save(Path.Combine(output, "schedule-short.png"));
 Console.WriteLine($"PASS schedule: {schedule.Bounds.Width:F0}x{schedule.Bounds.Height:F0}, rows {schedule.RowHeight:F0}px");
 var screen = schedule.Screens.Primary!;
+schedule.Place(top: 720); Dispatcher.UIThread.RunJobs();
+if (schedule.RowHeight < 48 && (Cell(0, 1).IsVisible || ((StackPanel)Cell(1, 0).Parent!).Orientation != Avalonia.Layout.Orientation.Horizontal))
+    throw new Exception("schedule: compact layout failed");
+scheduleClock.Sync(AtTime(17, 1)); schedule.Tick();
+if (Cell(0, 1).Text != "今日课程已结束" || schedule.PointerPosition is not null)
+    throw new Exception("schedule: stale progress after school");
 schedule.Dismiss();
 
 var shrunk = false;
@@ -440,6 +790,101 @@ Apply("empty-again", null);
 if (stateDisplay.Open.Any()) throw new Exception("empty: windows left open");
 Console.WriteLine("PASS layout: columns, stacking and on-screen bounds across updates");
 
+Apply("customize", null, twelve[0], Day("运动会", 3), timer);
+var prefs = new RelayProfile { NotesCorner = "BL", DaysCorner = "TR", Gap = 20, Margin = 40, Opacity = 80,
+    NotesOnTop = true, TimerOnTop = false, NoteSize = 26, LightAlerts = true, Emoji = false, Bold = true,
+    BannerPosition = "bottom", BannerSize = 26, FullscreenReview = 5 };
+stateDisplay.Configure(prefs);
+Dispatcher.UIThread.RunJobs();
+var localNotes = stateDisplay.Open.OfType<NotesWindow>().Single();
+var localTimer = stateDisplay.Open.OfType<CountdownWindow>().Single();
+if (!localNotes.Topmost || localTimer.Topmost || Math.Abs(localNotes.Opacity - .8) > .01 ||
+    Math.Abs(localNotes.Position.X - area.X - 40 * scale) > 1 ||
+    Math.Abs(localTimer.Position.Y + (localTimer.Bounds.Height + 40) * scale - area.Bottom) > 2 ||
+    Math.Abs(localNotes.Position.Y + (localNotes.Bounds.Height + 20) * scale - localTimer.Position.Y) > 2)
+    throw new Exception($"Custom layout mismatch: {localNotes.Position} {localNotes.Bounds} {localTimer.Position} {localTimer.Bounds}");
+var extraNote = Item("note", new DisplayContent(Text: "放学前交作业", Color: "blue"));
+var live = stateDisplay.ApplyAsync([twelve[0], extraNote, Day("运动会", 3), timer], null, []);
+Dispatcher.UIThread.RunJobs();
+if (!live.IsCompletedSuccessfully) throw new Exception("Failed to update desktop list");
+var manager = new DesktopItemsWindow(stateDisplay, () => { });
+manager.Show(); Dispatcher.UIThread.RunJobs();
+using (var shot = manager.CaptureRenderedFrame()) shot?.Save(Path.Combine(output, "relay-items.png"));
+stateDisplay.PinNote(extraNote.Id);
+Dispatcher.UIThread.RunJobs();
+if (!localNotes.Cards.Children[0].GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == extraNote.Content.Text))
+    throw new Exception("Pinned note was not first");
+stateDisplay.HideItem(twelve[0].Id, true);
+stateDisplay.HideItem(extraNote.Id, true);
+if (stateDisplay.Open.OfType<NotesWindow>().Any() || stateDisplay.Items.Count != 4)
+    throw new Exception("Hiding an item changed the source or left the note visible");
+stateDisplay.RestoreItems();
+if (!stateDisplay.Open.OfType<NotesWindow>().Any()) throw new Exception("Note not restored");
+stateDisplay.Configure(prefs with { ShowNotes = false, ShowDays = false, ShowTimer = false });
+if (stateDisplay.Open.Any()) throw new Exception("Category filter failed");
+var clearItems = stateDisplay.ApplyAsync([], null, []);
+Dispatcher.UIThread.RunJobs();
+if (!clearItems.IsCompletedSuccessfully || !manager.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "暂无桌面内容"))
+    throw new Exception("Empty desktop guidance missing");
+manager.Close();
+manager = new DesktopItemsWindow(stateDisplay, () => { });
+manager.Show(); Dispatcher.UIThread.RunJobs();
+using (var shot = manager.CaptureRenderedFrame()) shot?.Save(Path.Combine(output, "relay-empty-items.png"));
+manager.Close();
+stateDisplay.Configure(new());
+Apply("reset", null);
+var example = new Delivery(Guid.NewGuid(), Guid.NewGuid(), "请带好课本", clock.Now, clock.Now.AddSeconds(30), Emotion: "warning");
+var customBanner = new BannerWindow();
+customBanner.Present(example, prefs with { BannerHeight = 150, BannerOpacity = 85, CenterBanner = true }); customBanner.Show(); Dispatcher.UIThread.RunJobs();
+if (customBanner.Emoji.IsVisible || customBanner.Body.FontSize > 26 || customBanner.Body.FontWeight != FontWeight.Bold ||
+    customBanner.Height != 150 || customBanner.Opacity != .85 || customBanner.Body.TextAlignment != TextAlignment.Center ||
+    Math.Abs(customBanner.Position.Y + customBanner.Height * scale - area.Bottom) > 2)
+    throw new Exception("Personal banner choices were not applied");
+customBanner.Dismiss();
+var prompt5 = new ReviewWindow(example, clock, prefs);
+prompt5.Show(); Dispatcher.UIThread.RunJobs(); prompt5.Tick(TimeSpan.FromSeconds(5));
+if (!prompt5.Answer.IsCompletedSuccessfully) throw new Exception("Custom review interval failed");
+prompt5.Dismiss();
+Console.WriteLine("PASS local docking, item visibility, restore, alert style and review length");
+
+using (var positions = new TestFolder())
+{
+    var movable = new StateDisplay(clock, new BroadcastDisplay(), new SilentAudio(), positions.Path);
+    var cards = new[] { extraNote, Day("运动会", 3), timer };
+    void ShowCards(params DisplayItem[] items)
+    {
+        var result = movable.ApplyAsync(items, null, []);
+        Dispatcher.UIThread.RunJobs();
+        if (!result.IsCompletedSuccessfully) throw new Exception("Could not show movable cards");
+    }
+
+    ShowCards(cards);
+    var moving = movable.Open.OfType<NotesWindow>().Single();
+    var docked = moving.Position;
+    moving.MouseDown(new Point(30, 18), Avalonia.Input.MouseButton.Left);
+    moving.MouseMove(new Point(-80, 88), Avalonia.Input.RawInputModifiers.LeftMouseButton);
+    moving.MouseUp(new Point(30, 18), Avalonia.Input.MouseButton.Left);
+    Dispatcher.UIThread.RunJobs();
+    var dragged = moving.Position;
+    if (dragged.X >= docked.X - 50 || dragged.Y <= docked.Y + 30 ||
+        WidgetPosition.Load(positions.Path, DesktopWidget.Notes) != new WidgetPosition(dragged.X, dragged.Y))
+        throw new Exception($"Notes drag was not saved at its free position. Moved from {docked} to {dragged}.");
+    ShowCards();
+    ShowCards(cards);
+    moving = movable.Open.OfType<NotesWindow>().Single();
+    if (moving.Position != dragged) throw new Exception("Notes forgot their position after reappearing");
+    var movableTimer = movable.Open.OfType<CountdownWindow>().Single();
+    var timerDocked = movableTimer.Position;
+    movableTimer.SetFreePosition(new WidgetPosition(area.X + 100, area.Y + 100));
+    if (moving.Position != dragged || movableTimer.Position == timerDocked)
+        throw new Exception("Timer must move independently of notes");
+    moving.SetFreePosition(null);
+    if (moving.Position == dragged || WidgetPosition.Load(positions.Path, DesktopWidget.Notes) is not null)
+        throw new Exception("Reset did not restore the default corner");
+    ShowCards();
+}
+Console.WriteLine("PASS desktop dragging, saved placement, independent timer, and reset");
+
 // Stands in for the speakers: holds the sound until it is stopped.
 sealed class SilentAudio : IAudioPlayer
 {
@@ -450,4 +895,11 @@ sealed class SilentAudio : IAudioPlayer
         Played = audio.Length;
         try { await Task.Delay(Timeout.Infinite, ct); } finally { Stopped = true; }
     }
+}
+
+sealed class TestFolder : IDisposable
+{
+    private readonly DirectoryInfo folder = Directory.CreateTempSubdirectory("relay-widget-");
+    public string Path => folder.FullName;
+    public void Dispose() => folder.Delete(recursive: true);
 }

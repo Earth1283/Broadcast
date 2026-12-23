@@ -1,10 +1,13 @@
+using static Broadcast.Core.RelayText;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -15,11 +18,15 @@ namespace Broadcast.Classroom;
 // Classroom windows close only when the app says so; classroom users cannot close them.
 internal abstract class ClassroomWindow : Window
 {
-    public static readonly FontFamily Font = new("Microsoft YaHei, Segoe UI");
-    public static readonly IBrush Night = new SolidColorBrush(Color.Parse("#111827")).ToImmutable();
+    public static readonly FontFamily Font = new($"avares://{typeof(ClassroomWindow).Assembly.GetName().Name}/Assets/Fonts#Noto Sans SC");
+    public static readonly IBrush Night = new SolidColorBrush(Color.Parse("#181A1E")).ToImmutable();
     protected bool Dismissed { get; private set; }
 
-    protected ClassroomWindow() { Closing += (_, e) => WindowLayer.KeepOpen(e, Dismissed); }
+    protected ClassroomWindow()
+    {
+        FontFamily = Font;
+        Closing += (_, e) => WindowLayer.KeepOpen(e, Dismissed);
+    }
 
     public void Dismiss() { Dismissed = true; Close(); }
 }
@@ -27,7 +34,101 @@ internal abstract class ClassroomWindow : Window
 // A window showing part of the server's display state.
 internal abstract class StateWindow : ClassroomWindow
 {
-    protected const double ScreenMargin = 24;
+    protected double ScreenMargin { get; private set; } = 24;
+    private bool _left, _bottom;
+    private IPointer? _dragPointer;
+    private PixelPoint _dragStart;
+    private PixelPoint _dragOrigin;
+    private bool _dragMoved;
+    private Action<WidgetPosition?>? _savePosition;
+    internal WidgetPosition? FreePosition { get; private set; }
+
+    internal void EnableMove(WidgetPosition? position, Action<WidgetPosition?> savePosition)
+    {
+        FreePosition = position;
+        _savePosition = savePosition;
+        Cursor = new Cursor(StandardCursorType.SizeAll);
+        PointerPressed += StartMove;
+        PointerMoved += MoveWidget;
+        PointerReleased += (_, e) =>
+        {
+            if (e.Pointer != _dragPointer) return;
+            var moved = _dragMoved;
+            FinishMove();
+            e.Handled = moved;
+        };
+        PointerCaptureLost += (_, e) => { if (e.Pointer == _dragPointer) FinishMove(); };
+        var reset = new MenuItem { Header = L("恢复角落位置") };
+        reset.Click += (_, _) => SetFreePosition(null);
+        ContextMenu = new ContextMenu { Items = { reset } };
+        ContextMenu.Opened += (_, _) => reset.IsEnabled = FreePosition is not null;
+    }
+
+    private void StartMove(object? sender, PointerPressedEventArgs e)
+    {
+        if (_dragPointer is not null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed
+            || e.Source is Visual source && source.GetSelfAndVisualAncestors().Any(v => v is ScrollBar or Button))
+            return;
+        _dragPointer = e.Pointer;
+        _dragStart = this.PointToScreen(e.GetPosition(this));
+        _dragOrigin = Position;
+        e.Pointer.Capture(this);
+    }
+
+    private void MoveWidget(object? sender, PointerEventArgs e)
+    {
+        if (e.Pointer != _dragPointer) return;
+        var point = this.PointToScreen(e.GetPosition(this));
+        var dx = point.X - _dragStart.X;
+        var dy = point.Y - _dragStart.Y;
+        if (!_dragMoved && Math.Max(Math.Abs(dx), Math.Abs(dy)) < 4) return;
+        _dragMoved = true;
+        Position = new PixelPoint(_dragOrigin.X + dx, _dragOrigin.Y + dy);
+        e.Handled = true;
+    }
+
+    private void FinishMove()
+    {
+        var pointer = _dragPointer;
+        _dragPointer = null;
+        if (pointer?.Captured == this) pointer.Capture(null);
+        if (!_dragMoved) return;
+        _dragMoved = false;
+        var pointerPosition = new PixelPoint(Position.X + _dragStart.X - _dragOrigin.X, Position.Y + _dragStart.Y - _dragOrigin.Y);
+        var position = KeepOnScreen(new WidgetPosition(Position.X, Position.Y), ContentSize(), Screens.ScreenFromPoint(pointerPosition));
+        SetFreePosition(position);
+    }
+
+    internal void SetFreePosition(WidgetPosition? position)
+    {
+        FreePosition = position;
+        _savePosition?.Invoke(position);
+        Relayout();
+    }
+
+    protected Screen? PlacementScreen => FreePosition is { } position
+        ? Screens.ScreenFromPoint(new PixelPoint(position.X, position.Y)) ?? Screens.Primary
+        : Screens.Primary;
+
+    private WidgetPosition KeepOnScreen(WidgetPosition position, Size size, Screen? target = null)
+    {
+        var point = new PixelPoint(position.X, position.Y);
+        var screen = target ?? Screens.ScreenFromPoint(point) ?? Screens.Primary;
+        if (screen is null) return position;
+        var area = screen.WorkingArea;
+        var right = Math.Max(area.X, area.Right - (int)Math.Ceiling(size.Width * screen.Scaling));
+        var bottom = Math.Max(area.Y, area.Bottom - (int)Math.Ceiling(size.Height * screen.Scaling));
+        return new(Math.Clamp(position.X, area.X, right), Math.Clamp(position.Y, area.Y, bottom));
+    }
+
+    internal void Dock(string corner, RelayProfile settings, bool onTop)
+    {
+        _left = corner is "TL" or "BL";
+        _bottom = corner is "BL" or "BR";
+        ScreenMargin = Math.Clamp(settings.Margin, 8, 64);
+        Opacity = Math.Clamp(settings.Opacity, 55, 100) / 100d;
+        Topmost = onTop;
+    }
 
     // A projector or resolution change moves the working area, so edge windows must find their place again.
     protected StateWindow() { Screens.Changed += (_, _) => Dispatcher.UIThread.Post(() => { if (!Dismissed) Relayout(); }); }
@@ -40,7 +141,7 @@ internal abstract class StateWindow : ClassroomWindow
     protected virtual void Relayout() { }
 
     // Usable height of the primary screen inside the margins.
-    protected double ScreenHeight => Screens.Primary is { } screen ? screen.WorkingArea.Height / screen.Scaling - ScreenMargin * 2 : 1000;
+    protected double ScreenHeight => PlacementScreen is { } screen ? screen.WorkingArea.Height / screen.Scaling - ScreenMargin * 2 : 1000;
 
     // The content's size right now: a window that was just created or changed is not laid out until the next pass,
     // and the measure cache would otherwise keep the previous size.
@@ -54,10 +155,21 @@ internal abstract class StateWindow : ClassroomWindow
 
     protected void PlaceRight(double width)
     {
+        if (_dragMoved) return;
+        if (FreePosition is { } position)
+        {
+            var visible = KeepOnScreen(position, ContentSize());
+            Position = new PixelPoint(visible.X, visible.Y);
+            return;
+        }
         if (Screens.Primary is not { } screen) return;
         var area = screen.WorkingArea;
         var margin = (int)(ScreenMargin * screen.Scaling);
-        Position = new PixelPoint(area.Right - margin - (int)((width + Inner) * screen.Scaling), area.Y + margin + (int)(Top * screen.Scaling));
+        var x = _left ? area.X + margin + (int)(Inner * screen.Scaling)
+            : area.Right - margin - (int)((width + Inner) * screen.Scaling);
+        var y = _bottom ? area.Bottom - margin - (int)((Top + ContentSize().Height) * screen.Scaling)
+            : area.Y + margin + (int)(Top * screen.Scaling);
+        Position = new PixelPoint(x, Math.Max(area.Y + margin, y));
     }
 
     // A borderless window the size of its content; only the content's own rounded shapes show.
@@ -71,7 +183,7 @@ internal abstract class StateWindow : ClassroomWindow
     protected static string Until(DateTimeOffset end)
     {
         var local = end.ToLocalTime();
-        return "至 " + (local.Date == DateTime.Today ? local.ToString("HH:mm") : local.ToString("M月d日 HH:mm"));
+        return L("至 ") + (local.Date == DateTime.Today ? local.ToString("HH:mm") : local.ToString(L("M月d日 HH:mm")));
     }
 
     protected static TextBlock Text(string text, double size, string color, FontWeight weight = FontWeight.Normal) => new()
@@ -126,15 +238,15 @@ internal sealed class BoardWindow : StateWindow
 
     public BoardWindow(Action? raiseFlag = null, Action? celebrate = null)
     {
-        Title = "公告"; FontFamily = Font;
+        Title = L("公告"); FontFamily = Font;
         _page = new Border { Padding = new Thickness(56, 40), Child = _columns };
         var scroller = new ScrollViewer
         {
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Content = _page,
         };
-        BirthdayButton = ActionButton(new TextBlock { Text = "🎂", FontSize = 22, VerticalAlignment = VerticalAlignment.Center }, "生日祝贺", BirthdayArt.Pink, "#FDF2F8", "#FCE7F3");
+        BirthdayButton = ActionButton(new TextBlock { Text = "🎂", FontSize = 22, VerticalAlignment = VerticalAlignment.Center }, L("生日祝贺"), BirthdayArt.Pink, "#FDF2F8", "#FCE7F3");
         BirthdayButton.Click += (_, _) => celebrate?.Invoke();
-        FlagButton = ActionButton(new FlagIcon { Width = 33, Height = 22, VerticalAlignment = VerticalAlignment.Center }, "升国旗", FlagArt.Red, "#FFF1EE", "#FFE0DA");
+        FlagButton = ActionButton(new FlagIcon { Width = 33, Height = 22, VerticalAlignment = VerticalAlignment.Center }, L("升国旗"), FlagArt.Red, "#FFF1EE", "#FFE0DA");
         FlagButton.Click += (_, _) => raiseFlag?.Invoke();
         var actions = new StackPanel
         {
@@ -191,7 +303,7 @@ internal sealed class BoardWindow : StateWindow
             for (var i = 0; i < Math.Max(1, entries.Length); i++)
             {
                 var block = new StackPanel();
-                if (i == 0) Add(block, Text(board.Content.Title ?? "公告", 22, look.Title, FontWeight.Bold), 1.3);
+                if (i == 0) Add(block, Text(board.Content.Title ?? L("公告"), 22, look.Title, FontWeight.Bold), 1.3);
                 if (i < entries.Length)
                 {
                     var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
@@ -200,7 +312,7 @@ internal sealed class BoardWindow : StateWindow
                     Grid.SetColumn(body, 1); row.Children.Add(number); row.Children.Add(body);
                     _texts.Add((number, 1)); _texts.Add((body, 1)); block.Children.Add(row);
                 }
-                if (i >= entries.Length - 1) Add(block, Text($"{board.TeacherName} · {Until(board.EndsAt)}", 22, look.Muted), .7);
+                if (i >= entries.Length - 1) Add(block, Text(L("{0}，{1}", board.TeacherName, Until(board.EndsAt)), 22, look.Muted), .7);
                 _blocks.Add((block, i == 0));
             }
         }
@@ -311,7 +423,7 @@ internal sealed class BoardWindow : StateWindow
 // Lays children top to bottom and starts a new column to the left when the next one would pass the height limit.
 internal sealed class ColumnFlow : Panel
 {
-    public double Gap { get; init; } = 12;
+    public double Gap { get; set; } = 12;
     private Rect[] _places = [];
     private double _width;
 
@@ -367,13 +479,14 @@ internal sealed class NotesWindow : StateWindow
             card.MaxHeight = height;
             foreach (var scroll in card.GetLogicalDescendants().OfType<ScrollViewer>()) scroll.MaxHeight = Math.Max(24, height - (card.Tag as string == "roster-card" ? 72 : 64));
         }
-        _scroller.MaxWidth = Screens.Primary is { } screen ? Math.Max(ColumnWidth, screen.WorkingArea.Width / screen.Scaling - ScreenMargin * 2 - Inner) : 1800;
+        _scroller.MaxWidth = PlacementScreen is { } screen ? Math.Max(ColumnWidth, screen.WorkingArea.Width / screen.Scaling - ScreenMargin * 2 - Inner) : 1800;
         PlaceRight(ContentSize().Width);
     }
 
     // Oldest first, so a new note joins the end instead of pushing the others around; the day's birthdays lead the column.
-    public void Present(IReadOnlyList<DisplayItem> notes, IReadOnlyList<Celebration> birthdays, DateOnly today)
+    public void Present(IReadOnlyList<DisplayItem> notes, IReadOnlyList<Celebration> birthdays, DateOnly today, double gap = Gap)
     {
+        _cards.Gap = Math.Clamp(gap, 4, 40);
         _cards.Children.Clear();
         if (birthdays.Count > 0) _cards.Children.Add(BirthdayArt.Card(birthdays, today));
         foreach (var note in notes)
@@ -414,7 +527,7 @@ internal sealed class NotesWindow : StateWindow
             Background = new SolidColorBrush(Color.Parse(duty ? "#F0F6FF" : "#FFF5E9")),
             BorderBrush = new SolidColorBrush(Color.Parse(duty ? "#93B4DE" : "#D9AC7F")), BorderThickness = new Thickness(1),
             Child = new StackPanel { Spacing = 5, Children = {
-                Text(duty ? "今日值日" : item.Content.Title!, 21, duty ? "#1E4D81" : "#864116", FontWeight.Bold),
+                Text(duty ? L("今日值日") : item.Content.Title!, 21, duty ? "#1E4D81" : "#864116", FontWeight.Bold),
                 new Border { Height = 1, Background = new SolidColorBrush(Color.Parse(duty ? "#BCD0EA" : "#E6C7A9")) },
                 new ScrollViewer { Content = Text(body, 20, "#243B53", FontWeight.Medium),
                     HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
@@ -473,22 +586,23 @@ internal sealed class DayCountWindow : StateWindow
     {
         if (block.Tag as string == text) return;
         block.Tag = text; block.Inlines!.Clear();
-        if (text.EndsWith(" 天")) { block.Inlines.Add(new Run(text[..^2])); block.Inlines.Add(new Run(" 天") { FontSize = block.FontSize * .5 }); }
+        if (text.EndsWith(L(" 天"))) { block.Inlines.Add(new Run(text[..^2])); block.Inlines.Add(new Run(L(" 天")) { FontSize = block.FontSize * .5 }); }
         else block.Inlines.Add(new Run(text));
     }
 
     // Calendar days on the PC's local date, so it flips at midnight rather than 24 hours after the last change.
     public static string Days(DateOnly target, DateTimeOffset now) =>
-        target.DayNumber - DateOnly.FromDateTime(now.LocalDateTime).DayNumber is var days and > 0 ? $"{days} 天" : "今天";
+        target.DayNumber - DateOnly.FromDateTime(now.LocalDateTime).DayNumber is var days and > 0 ? L("{0} 天", days) : L("今天");
 }
 
 // Today's timetable down the right edge, an ordinary desktop window like the notes.
 internal sealed class ScheduleWindow : StateWindow
 {
     public const double ColumnWidth = 216, MaxRow = 96;
-    private const double HeaderSize = 28, NameSize = 23, TimeSize = 17;
-    private static readonly IBrush Ink = new SolidColorBrush(Color.Parse("#1F2937")).ToImmutable();
-    private static readonly IBrush Lunch = new SolidColorBrush(Color.Parse("#FDEBC0")).ToImmutable();
+    private static readonly IBrush Line = Brush.Parse("#E1E5EB");
+    private static readonly IBrush Lunch = Brush.Parse("#F1F4F9");
+    private static readonly IBrush Active = Brush.Parse("#D9EBFF");
+    private readonly TextBlock _status = Text("", 15, "#0B57D0", FontWeight.SemiBold);
     private readonly ServerClock _clock;
     private readonly DispatcherTimer _timer;
     private readonly StackPanel _rows = new();
@@ -504,7 +618,7 @@ internal sealed class ScheduleWindow : StateWindow
         Chromeless(topmost: false);
         Content = new Border
         {
-            Width = ColumnWidth, Background = new SolidColorBrush(Color.Parse("#F8FAFC")), BorderBrush = Ink, BorderThickness = new Thickness(3),
+            Width = ColumnWidth, Background = Brushes.White, BorderBrush = Line, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14), ClipToBounds = true,
             Child = new Panel { Children = { _rows, _pointer } },
         };
@@ -514,7 +628,31 @@ internal sealed class ScheduleWindow : StateWindow
 
     public void Present(DaySchedule today) { _today = today; Relayout(); _timer.Start(); }
 
-    internal void Tick() => _pointer.Update(RowHeight, _today is null ? null : Progress(_today.Lessons, TimeOnly.FromDateTime(_clock.Now.LocalDateTime)));
+    internal void Tick()
+    {
+        if (_today is not { } today) return;
+        var now = TimeOnly.FromDateTime(_clock.Now.LocalDateTime);
+        _pointer.Update(RowHeight, Progress(today.Lessons, now));
+        var status = L("今日课程");
+        bool found = false;
+        for (int i = 0; i < today.Lessons.Length; i++)
+        {
+            var lesson = today.Lessons[i];
+            var row = (Border)_rows.Children[i + 1];
+            row.Background = lesson.Rest ? Lunch : null;
+            if (found || lesson is not { Start: { } start, End: { } end } || end <= start) continue;
+            if (now >= end) { status = L("今日课程已结束"); continue; }
+            found = true;
+            if (now < start) status = L("下一节  {0:H:mm}", start);
+            else
+            {
+                row.Background = Active;
+                var label = lesson.Rest ? L("休息中") : L("上课中");
+                status = L("{0}，剩余 {1} 分钟", label, Math.Ceiling((end - now).TotalMinutes));
+            }
+        }
+        _status.Text = status;
+    }
 
     // Vertical progress in row units: 0 at the top of lesson 0, 0.5 halfway through it, 1 at its bottom (and during the break before lesson 1).
     // Null before the first timed lesson starts or after the last timed lesson ends.
@@ -534,50 +672,43 @@ internal sealed class ScheduleWindow : StateWindow
     // Rows share the height left below the day counts, up to a comfortable maximum; text shrinks only when a name is too wide.
     protected override void Relayout()
     {
-        PlaceRight(ColumnWidth);
         if (_today is not { } today) return;
         _rows.Children.Clear();
-        RowHeight = Math.Floor(Math.Clamp((ScreenHeight - Top - 6) / (today.Lessons.Length + 1), 18, MaxRow));
-        // Fixed sizes; only a row too short for both lines, or a name too long for the column, scales them down.
-        var fit = Math.Min(1, (RowHeight - 10) / ((NameSize + TimeSize) * 1.33));
-        var header = Text($"{today.Date.Month}/{today.Date.Day} {today.Date.DayOfWeek}", HeaderSize * fit, "#1F2937", FontWeight.Bold);
-        header.TextWrapping = TextWrapping.NoWrap;
-        Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = header,
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }, null);
-        var names = today.Lessons.Select(lesson => Text(lesson.Name, NameSize * fit, "#1F2937", FontWeight.SemiBold)).ToArray();
-        var widest = names.Max(name => { name.TextWrapping = TextWrapping.NoWrap; name.Measure(Size.Infinity); return name.DesiredSize.Width; });
-        var nameSize = NameSize * fit * Math.Min(1, (ColumnWidth - 6 - 28) / widest);
-        for (var i = 0; i < names.Length; i++)
+        RowHeight = Math.Floor(Math.Clamp((ScreenHeight - Top - 2) / (today.Lessons.Length + 1), 18, MaxRow));
+        var compact = RowHeight < 48;
+        var date = today.Date;
+        var heading = Text(L("{0:M月d日  ddd}", date), 21, "#1F1F1F", FontWeight.Bold);
+        // Detach the live status before moving it to the rebuilt header.
+        if (_status.Parent is StackPanel previous) previous.Children.Remove(_status);
+        var header = new StackPanel { Spacing = 3, Children = { heading, _status } };
+        _status.IsVisible = !compact;
+        Add(header, true);
+        foreach (var lesson in today.Lessons)
         {
-            names[i].FontSize = nameSize;
-            names[i].HorizontalAlignment = HorizontalAlignment.Center;
-            var lesson = today.Lessons[i];
-            var row = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { names[i] } };
-            // A row with no bell shows only its name.
+            var row = new StackPanel { Spacing = compact ? 8 : 1,
+                Orientation = compact ? Orientation.Horizontal : Orientation.Vertical };
+            row.Children.Add(Text(lesson.Name, compact ? 18 : 23, "#1F1F1F", FontWeight.SemiBold));
             if (lesson is { Start: { } start, End: { } end })
-            {
-                var clock = Text($"{start:H:mm}–{end:H:mm}", TimeSize * fit, "#64748B", FontWeight.Medium);
-                clock.HorizontalAlignment = HorizontalAlignment.Center;
-                row.Children.Add(clock);
-            }
-            Add(row, lesson.Rest ? Lunch : null);
+                row.Children.Add(Text($"{start:H:mm}–{end:H:mm}", compact ? 14 : 16, "#535961", FontWeight.Medium));
+            Add(row, false);
         }
         Tick();
+        PlaceRight(ColumnWidth);
 
-        // Each row is centered: a lesson's name with its time beneath it, or the date header.
-        void Add(Control content, IBrush? fill) => _rows.Children.Add(new Border
+        // Fit each row independently so a long custom subject never shrinks the rest.
+        void Add(StackPanel content, bool headerRow) => _rows.Children.Add(new Border
         {
-            Height = RowHeight, Padding = new Thickness(14, 0), Background = fill,
-            // A heavier line under the date header.
-            BorderBrush = Ink, BorderThickness = new Thickness(0, _rows.Children.Count switch { 0 => 0, 1 => 3, _ => 1.5 }, 0, 0),
-            Child = content,
+            Height = RowHeight, Padding = new Thickness(20, compact ? 1 : 3, 10, compact ? 1 : 3),
+            BorderBrush = Line, BorderThickness = new Thickness(0, headerRow ? 0 : 1, 0, 0),
+            Child = new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = content,
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center },
         });
     }
 
     // Draws the elapsed left-edge bar and a crisp pointer triangle at the current time's vertical position.
     private sealed class SchedulePointer : Control
     {
-        private static readonly IBrush Accent = new SolidColorBrush(Color.Parse("#EA580C")).ToImmutable();
+        private static readonly IBrush Accent = new SolidColorBrush(Color.Parse("#0B57D0")).ToImmutable();
         private static readonly IPen Outline = new Pen(Brushes.White, 1.5, lineJoin: PenLineJoin.Round).ToImmutable();
         private double _rowHeight;
         public double? Position { get; private set; }
@@ -651,7 +782,7 @@ internal sealed class CountdownWindow : StateWindow
         Grid.SetRow(digits, 1);
         ShrinkButton = new Button
         {
-            Content = "缩小", FontFamily = Font, FontSize = 20, Padding = new Thickness(24, 10), CornerRadius = new CornerRadius(10),
+            Content = L("缩小"), FontFamily = Font, FontSize = 20, Padding = new Thickness(24, 10), CornerRadius = new CornerRadius(10),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 24, 24, 0),
             Cursor = new Cursor(StandardCursorType.Hand),
         };
@@ -685,7 +816,7 @@ internal sealed class CountdownWindow : StateWindow
 }
 
 // Two columns at the right: the day counts over the timetable at the edge, and the timer over the notes beside them.
-internal sealed class StateDisplay(ServerClock clock, BroadcastDisplay alerts, IAudioPlayer audio) : IStateDisplay
+internal sealed class StateDisplay(ServerClock clock, BroadcastDisplay alerts, IAudioPlayer audio, string? positionFolder = null) : IStateDisplay
 {
     public const double Gap = 12;
     private BoardWindow? _board;
@@ -697,33 +828,77 @@ internal sealed class StateDisplay(ServerClock clock, BroadcastDisplay alerts, I
     private IReadOnlyList<Celebration> _birthdays = [];
     private DisplayItem? _timer;
     private Guid _shrunk;
+    private RelayProfile _layout = new();
+    private IReadOnlyList<DisplayItem> _items = [];
+    private IReadOnlyList<Celebration> _allBirthdays = [];
+    private DaySchedule? _today;
+    private readonly HashSet<Guid> _hidden = [];
+    internal Guid? FirstNote { get; private set; }
+    internal void PinNote(Guid id)
+    {
+        FirstNote = FirstNote == id ? null : id;
+        _hidden.Remove(id);
+        RenderItems();
+        ItemsChanged?.Invoke();
+    }
+    internal event Action? ItemsChanged;
+    internal IReadOnlyList<DisplayItem> Items => _items;
+    internal bool IsHidden(Guid id) => _hidden.Contains(id);
+    internal void HideItem(Guid id, bool hide)
+    {
+        if (hide) _hidden.Add(id); else _hidden.Remove(id);
+        RenderItems();
+    }
+    internal void RestoreItems() { _hidden.Clear(); FirstNote = null; RenderItems(); }
+
+    internal void Configure(RelayProfile layout)
+    {
+        _layout = layout;
+        RenderItems();
+        if (_board is not null) SizeBoard(_board);
+    }
     public event Action<Exception>? Error;
     internal IEnumerable<Window> Open => new Window?[] { _board, _notes, _schedule, _days, _countdown }.OfType<Window>();
 
     // Topmost windows go first, so each column below can be placed under them before it shows.
     public async Task ApplyAsync(IReadOnlyList<DisplayItem> visible, DaySchedule? today, IReadOnlyList<Celebration> birthdays) => await Dispatcher.UIThread.InvokeAsync(() =>
     {
-        _birthdays = birthdays;
-        var date = DateOnly.FromDateTime(clock.Now.LocalDateTime);
-        var boards = visible.Where(i => i.Kind == "board").OrderByDescending(i => i.StartsAt).ToArray();
-        var notes = visible.Where(i => i.Kind == "note").OrderBy(i => i.StartsAt).ToArray();
-        var countdowns = visible.Where(i => i.Kind == "countdown").ToArray();
-        var days = countdowns.Where(i => i.Content.Date is not null).OrderBy(i => i.EndsAt).ToArray();
-        _timer = countdowns.Where(i => i.Content.Date is null).MaxBy(i => i.StartsAt);
-        Sync(ref _board, boards.Length > 0, NewBoard, w => w.Present(boards, birthdays), WindowLayer.ShowBehindLesson);
-        Sync(ref _days, days.Length > 0, () => new DayCountWindow(clock), w => w.Present(days), WindowLayer.ShowBehindLesson);
-        Sync(ref _schedule, today is not null, () => new ScheduleWindow(clock), w => w.Present(today!), WindowLayer.ShowBehindLesson);
-        ShowCountdown();
-        Sync(ref _notes, notes.Length > 0 || birthdays.Count > 0, () => new NotesWindow(), w => w.Present(notes, birthdays, date), WindowLayer.ShowBehindLesson);
-        Stack();
+        _items = visible; _today = today; _allBirthdays = birthdays;
+        _hidden.RemoveWhere(id => !visible.Any(item => item.Id == id));
+        if (FirstNote is { } pinned && !visible.Any(item => item.Id == pinned)) FirstNote = null;
+        RenderItems();
+        ItemsChanged?.Invoke();
     });
+
+    private void RenderItems()
+    {
+        var visible = _items.Where(i => !_hidden.Contains(i.Id));
+        var today = _today;
+        var birthdays = _birthdays = _layout.ShowBirthdays ? _allBirthdays : [];
+        var date = DateOnly.FromDateTime(clock.Now.LocalDateTime);
+        var boards = visible.Where(i => _layout.ShowBoards && i.Kind == "board").OrderByDescending(i => i.StartsAt).ToArray();
+        var notes = visible.Where(i => i.Kind == "note")
+            .Where(i => i.Content.Duty || !string.IsNullOrEmpty(i.Content.Title) ? _layout.ShowRosters : _layout.ShowNotes)
+            .OrderByDescending(i => i.Id == FirstNote)
+            .ThenBy(i => _layout.NewestFirst ? -i.StartsAt.UtcTicks : i.StartsAt.UtcTicks)
+            .Select(i => _layout.NoteSize > 0 ? i with { Content = i.Content with { FontSize = _layout.NoteSize } } : i).ToArray();
+        var countdowns = visible.Where(i => i.Kind == "countdown").ToArray();
+        var days = countdowns.Where(i => _layout.ShowDays && i.Content.Date is not null).OrderBy(i => i.EndsAt).ToArray();
+        _timer = countdowns.Where(i => _layout.ShowTimer && i.Content.Date is null).MaxBy(i => i.StartsAt);
+        Sync(ref _board, boards.Length > 0, NewBoard, w => w.Present(boards, birthdays), WindowLayer.ShowBehindLesson);
+        Sync(ref _days, days.Length > 0, () => Movable(new DayCountWindow(clock), DesktopWidget.DayCounts), w => w.Present(days), WindowLayer.ShowBehindLesson);
+        Sync(ref _schedule, today is not null, () => Movable(new ScheduleWindow(clock), DesktopWidget.Timetable), w => w.Present(today!), WindowLayer.ShowBehindLesson);
+        ShowCountdown();
+        Sync(ref _notes, notes.Length > 0 || birthdays.Count > 0, () => Movable(new NotesWindow(), DesktopWidget.Notes), w => w.Present(notes, birthdays, date, _layout.Gap), WindowLayer.ShowBehindLesson);
+        Stack();
+    }
 
     // A shrunk countdown stays in the corner until a new timed one replaces it.
     private void ShowCountdown()
     {
-        var fullscreen = _timer is { Content.Fullscreen: true } && _timer.Id != _shrunk;
+        var fullscreen = !_layout.CornerTimers && _timer is { Content.Fullscreen: true } && _timer.Id != _shrunk;
         if (_countdown is not null && _countdown.IsFullscreen != fullscreen) { _countdown.Dismiss(); _countdown = null; }
-        Sync(ref _countdown, _timer is not null, () => new CountdownWindow(clock, fullscreen ? Shrink : null), w => w.Present(_timer!), ShowTimer);
+        Sync(ref _countdown, _timer is not null, () => fullscreen ? new CountdownWindow(clock, Shrink) : Movable(new CountdownWindow(clock), DesktopWidget.Timer), w => w.Present(_timer!), ShowTimer);
     }
 
     private void Shrink() { _shrunk = _timer!.Id; ShowCountdown(); Stack(); }
@@ -735,15 +910,40 @@ internal sealed class StateDisplay(ServerClock clock, BroadcastDisplay alerts, I
         if (alerts.Current is { } alert) WindowLayer.PlaceBelow(window, alert);
     }
 
-    // The column beside the edge moves up to the edge when the edge column is empty.
+    private T Movable<T>(T window, DesktopWidget widget) where T : StateWindow
+    {
+        var position = positionFolder is null ? null : WidgetPosition.Load(positionFolder, widget);
+        window.EnableMove(position, next =>
+        {
+            try
+            {
+                if (positionFolder is not null) WidgetPosition.Save(positionFolder, widget, next);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Error?.Invoke(e); }
+            Stack();
+        });
+        return window;
+    }
+
     private void Stack()
     {
-        var inner = _days is not null || _schedule is not null ? ScheduleWindow.ColumnWidth + Gap : 0;
+        var gap = Math.Clamp(_layout.Gap, 4, 40);
+        var daysDocked = _days is { FreePosition: null };
+        var scheduleDocked = _schedule is { FreePosition: null };
+        var sameSide = (_layout.DaysCorner is "TL" or "BL") == (_layout.NotesCorner is "TL" or "BL");
+        var inner = (daysDocked && sameSide || scheduleDocked) ? ScheduleWindow.ColumnWidth + gap : 0;
         var corner = _countdown is { IsFullscreen: false } ? _countdown : null;
+        _days?.Dock(_layout.DaysCorner, _layout, _layout.DaysOnTop);
         _days?.Place();
-        _schedule?.Place(top: _days is null ? 0 : _days.ContentSize().Height + Gap);
-        corner?.Place(inner: inner);
-        _notes?.Place(top: corner is null ? 0 : corner.ContentSize().Height + Gap, inner);
+        _schedule?.Place(top: daysDocked ? _days!.ContentSize().Height + gap : 0);
+        corner?.Dock(_layout.NotesCorner, _layout, _layout.TimerOnTop);
+        corner?.Place(inner: corner.FreePosition is null ? inner : 0);
+        _notes?.Dock(_layout.NotesCorner, _layout, _layout.NotesOnTop);
+        if (_notes is not null)
+        {
+            var docked = _notes.FreePosition is null;
+            _notes.Place(docked && corner is { FreePosition: null } ? corner.ContentSize().Height + gap : 0, docked ? inner : 0);
+        }
     }
 
     private void RaiseFlag() => Play("anthem.wav", new FlagScene());
@@ -762,12 +962,16 @@ internal sealed class StateDisplay(ServerClock clock, BroadcastDisplay alerts, I
     private BoardWindow NewBoard()
     {
         var window = new BoardWindow(RaiseFlag, Celebrate) { WindowStartupLocation = WindowStartupLocation.CenterScreen };
-        if (window.Screens.Primary is { } screen)
-        {
-            window.Width = screen.WorkingArea.Width * .8 / screen.Scaling;
-            window.Height = screen.WorkingArea.Height * .8 / screen.Scaling;
-        }
+        SizeBoard(window);
         return window;
+    }
+
+    private void SizeBoard(BoardWindow window)
+    {
+        if (window.Screens.Primary is not { } screen) return;
+        var fraction = Math.Clamp(_layout.BoardSize, 55, 100) / 100d;
+        window.Width = screen.WorkingArea.Width * fraction / screen.Scaling;
+        window.Height = screen.WorkingArea.Height * fraction / screen.Scaling;
     }
 
     // Content changes update the open window in place, so it never jumps above the lesson again.

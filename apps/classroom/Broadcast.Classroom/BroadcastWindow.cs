@@ -1,3 +1,4 @@
+using static Broadcast.Core.RelayText;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
@@ -18,32 +19,34 @@ internal sealed class BroadcastWindow : ClassroomWindow
     internal TextBlock Teacher { get; }
     internal Button CloseButton { get; }
 
-    public BroadcastWindow(Delivery delivery)
+    private readonly RelayProfile _style;
+    public BroadcastWindow(Delivery delivery, RelayProfile? preferences = null)
     {
         SystemDecorations = SystemDecorations.None; WindowState = WindowState.FullScreen;
         Topmost = true; ShowInTaskbar = false; CanResize = false;
-        Background = Night;
+        _style = preferences ?? new();
+        Background = _style.LightAlerts ? Brush.Parse("#F8FAFD") : Night;
         Cursor = new Cursor(StandardCursorType.None);
-        var (emoji, foreground) = Style(delivery.Emotion);
+        var (emoji, foreground) = Style(delivery.Emotion, _style);
         Teacher = new TextBlock
         {
-            Text = delivery.TeacherName + " 发布", Foreground = new SolidColorBrush(Color.Parse("#D6DEE9")),
+            Text = delivery.TeacherName + L(" 发布"), Foreground = _style.LightAlerts ? Night : Brush.Parse("#D6DEE9"),
             FontFamily = Font, FontSize = 24, FontWeight = FontWeight.SemiBold,
             HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center,
         };
         Emoji = new TextBlock
         {
-            Text = emoji, IsVisible = emoji.Length > 0, FontSize = 64, TextAlignment = TextAlignment.Center,
+            Text = emoji, IsVisible = emoji.Length > 0, FontSize = 52, TextAlignment = TextAlignment.Center,
             Foreground = foreground, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 14),
         };
         Body = new TextBlock
         {
-            Text = delivery.Body, Foreground = foreground, FontFamily = Font, FontWeight = FontWeight.Medium,
+            Text = delivery.Body, Foreground = foreground, FontFamily = Font, FontWeight = _style.Bold ? FontWeight.Bold : FontWeight.Medium,
             TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
         };
         CloseButton = new Button
         {
-            Content = "关闭", IsVisible = false, Width = 150, Height = 54, FontSize = 20, Padding = new Thickness(0),
+            Content = L("关闭"), IsVisible = false, CornerRadius = new CornerRadius(12), Width = 150, Height = 54, FontSize = 20, Padding = new Thickness(0),
             Background = Brushes.White, Foreground = Night, BorderBrush = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
@@ -62,23 +65,43 @@ internal sealed class BroadcastWindow : ClassroomWindow
                 },
             });
         CloseButton.Click += (_, _) => { CloseButton.IsEnabled = false; _closeRequested.TrySetResult(); };
+        var sender = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 16, HorizontalAlignment = HorizontalAlignment.Center,
+            Children =
+            {
+                new Border
+                {
+                    Background = Brush.Parse("#30343B"), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 4),
+                    Child = new TextBlock { Text = "Campus Relay", FontFamily = Font, FontSize = 18,
+                        FontWeight = FontWeight.SemiBold, Foreground = Brush.Parse("#A8C7FA") },
+                },
+                Teacher,
+            },
+        };
+        Teacher.VerticalAlignment = VerticalAlignment.Center;
         var message = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Emoji, Body } };
         Grid.SetRow(message, 1); Grid.SetRow(CloseButton, 2);
-        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Children = { Teacher, message, CloseButton } };
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Children = { sender, message, CloseButton } };
         Content = new Border { Padding = new Thickness(64, 48), Child = layout };
         SizeChanged += (_, _) => Fit();
         Opened += (_, _) => Fit();
         Closed += (_, _) => _closeRequested.TrySetResult();
     }
 
-    internal static (string Emoji, IBrush Foreground) Style(string emotion) => emotion switch
+    internal static (string Emoji, IBrush Foreground) Style(string emotion, RelayProfile options)
     {
-        "happy" => ("😀", new SolidColorBrush(Color.Parse("#60A5FA"))),
-        "sad" => ("☹️", new SolidColorBrush(Color.Parse("#FDE047"))),
-        "angry" => ("😡", new SolidColorBrush(Color.Parse("#F87171"))),
-        "warning" => ("⚠️", new SolidColorBrush(Color.Parse("#FB923C"))),
-        _ => ("", Brushes.White),
-    };
+        var (icon, dark, light) = emotion switch
+        {
+            "happy" => ("😀", "#A8C7FA", "#1754A4"),
+            "sad" => ("☹️", "#CDC5FA", "#594598"),
+            "angry" => ("😡", "#FF9790", "#AE2828"),
+            "warning" => ("⚠️", "#FFC078", "#964400"),
+            _ => ("", "#FFFFFF", "#142034"),
+        };
+        if (!options.EmotionColors) (dark, light) = ("#FFFFFF", "#142034");
+        return (options.Emoji ? icon : "", Brush.Parse(options.LightAlerts ? light : dark));
+    }
 
     private void Fit()
     {
@@ -94,7 +117,7 @@ internal sealed class BroadcastWindow : ClassroomWindow
             if (Body.DesiredSize.Height <= height && Body.DesiredSize.Width <= width + 1) lo = size; else hi = size;
         }
         // A notch below the largest fit, so the text has room to breathe.
-        Body.FontSize = lo * .85;
+        Body.FontSize = lo * Math.Clamp(_style.TextScale, 60, 95) / 100d;
     }
 
     public void ShowCloseButton() { CloseButton.IsVisible = true; Cursor = new Cursor(StandardCursorType.Arrow); Fit(); }
@@ -109,14 +132,14 @@ internal sealed class BroadcastDisplay : IDisplay
     public async Task ShowAsync(Delivery delivery, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        await Dispatcher.UIThread.InvokeAsync(() => { _window = new BroadcastWindow(delivery); _window.Show(); _window.Activate(); });
+        await Dispatcher.UIThread.InvokeAsync(() => { _window = new BroadcastWindow(delivery, RelayProfile.Load()); _window.Show(); _window.Activate(); });
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
     }
 
     public async Task ShowCloseButtonAsync() => await Dispatcher.UIThread.InvokeAsync(() => _window?.ShowCloseButton());
     public async Task WaitForCloseAsync(CancellationToken ct)
     {
-        var window = _window ?? throw new InvalidOperationException("广播界面未打开");
+        var window = _window ?? throw new InvalidOperationException(L("广播界面未打开"));
         await window.WaitForCloseAsync(ct);
     }
 

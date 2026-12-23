@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Campus Relay · Windows download</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#fafbfe;color:#142034;font:16px/1.55 "Segoe UI",Arial,sans-serif}
+main{max-width:1216px;padding:0 48px;margin:auto}
+header,nav,.brand,.action,.row,.top,.tabs{display:flex;align-items:center}
+header,.top{justify-content:space-between}
+header{padding:26px 0;border-bottom:1px solid #dfe4ee}
+.brand{gap:11px;font-size:19px;letter-spacing:-.6px;font-weight:700}
+.logo{background:#175ced;color:white;border-radius:11px;padding:7px}
+nav{gap:26px;font-size:14px}
+a{color:inherit;text-decoration:none}
+a:hover{text-decoration:underline}
+.hero{display:grid;grid-template-columns:1fr 1fr;gap:7%;align-items:center;padding:72px 0}
+h1{font-size:clamp(58px,6.3vw,88px);letter-spacing:-.069em;line-height:1.01;margin:18px 0 23px}
+.label{color:#1955c9;font-size:13px;font-weight:bold;letter-spacing:1.6px;text-transform:uppercase}
+p,small{color:#556379}
+p{font-size:19px;max-width:440px;margin:0 0 32px}
+.action{gap:12px;width:fit-content;background:#1259e5;color:white;padding:16px 23px;border-radius:12px;font-weight:600;box-shadow:0 5px 12px #1944a31c}
+.action:hover{background:#0949c7;text-decoration:none}
+small{display:block;margin-top:15px}
+small a{text-decoration:underline;text-underline-offset:3px}
+.preview{position:relative;overflow:hidden;isolation:isolate;display:grid;justify-items:center;align-content:center;border-radius:32px;background:linear-gradient(160deg,#a8ceff,#e2edff 55%,#a5bdf9);min-height:514px;padding:32px 16px;gap:24px}
+.hills{position:absolute;width:100%;height:100%;inset:0;z-index:-1}
+.widget{background:#fff;color:#222;width:min(310px,100%);padding:22px 16px;border-radius:20px;box-shadow:0 16px 40px #132c6740;font-size:14px}
+.widget.dark{background:#18191c;color:#f4f5fa}
+.widget.dark .row.active{background:#292c32}
+.widget.dark .muted{color:#b3bbca}
+.top{padding:0 8px 14px;line-height:1.35}
+.muted{font-size:12px;color:#646c79}
+.date{font-size:22px;font-weight:600;letter-spacing:-.6px}
+.row{padding:12px 10px;align-items:baseline;gap:9px}
+.row.active{background:#f1f4f9;border-radius:12px}
+.row time{font-size:13px;width:52px}
+.row div{flex:1}
+.row b:before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--dot);margin-right:8px}
+.bar{height:4px;background:linear-gradient(to right,#29ae83 45%,#dfe4ec 45%);margin:10px 0 5px;border-radius:4px}
+.tabs{padding:4px;border-radius:24px;background:#f8fbffe8}
+button{border:0;background:transparent;border-radius:22px;padding:8px 19px;color:#32476c;font-weight:600;cursor:pointer}
+button[aria-pressed=true]{background:#1a3159;color:white}
+section{border-top:1px solid #dfe4ee;padding:32px 0 60px}
+h2{margin:0 0 18px;letter-spacing:-.8px}
+ol{display:grid;gap:30px;grid-template-columns:repeat(3,1fr);padding-left:22px;margin:0;color:#44536a}
+li::marker{color:#1259e5;font-weight:bold}
+code{overflow-wrap:anywhere}
+@media(max-width:820px){main{padding:0 24px}.hero,ol{grid-template-columns:1fr;gap:32px}.hero{padding:42px 0}ol{gap:16px}.preview{min-height:430px}nav{gap:14px}.brand{font-size:16px}header{padding:18px 0}nav a:first-child{display:none}p{font-size:17px}}
+</style>
+<main>
+<header>
+<div class="brand"><svg class="logo" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/></svg>Campus Relay</div>
+<nav><a href="#setup">Installation</a><a href="Source.zip" download>Source code ↘</a></nav>
+</header>
+<div class="hero">
+<div>
+<div class="label">Alternate client for Campus Broadcast</div>
+<h1>Campus<br>Relay</h1>
+<p>Arrange notes, timers and classes on your desktop. Preview your layout and choose when to review incoming alerts.</p>
+<a class="action" href="Campus-Relay-win-x64.zip" download><svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor"><path d="M0 0h9v9H0zm11 0h9v9h-9zM0 11h9v9H0zm11 0h9v9h-9z"/></svg>Download for Windows</a>
+<small>Windows 10 / 11 x64 &nbsp; · &nbsp; ZIP, {{size}} &nbsp; · &nbsp; <a href="SHA256SUMS.txt">SHA-256</a></small>
+</div>
+<div class="preview" aria-label="Example schedule widget">
+<svg class="hills" aria-hidden="true" viewBox="0 0 500 520" preserveAspectRatio="none">
+<circle cx="410" cy="100" r="52" fill="#fff7df"/>
+<path fill="#a0bdf8" d="M0 260Q90 170 211 240T500 195V520H0"/>
+<path fill="#709aef" d="M0 235Q95 253 180 335T500 263V520H0"/>
+<path fill="#396ce1" d="M0 435C190 415 325 262 500 337V520H0"/>
+<path fill="#1b4bbc" d="M0 357C160 352 332 546 500 417V520H0"/>
+</svg>
+<div class="widget">
+<div class="top"><div><div class="muted">Today</div><div class="date">Tue, Oct 20</div></div><div style="text-align:right"><div class="date">10:48</div><div class="muted">3 classes</div></div></div>
+<div class="row active"><time style="color:#dc554b">10:30</time><div><b style="--dot:#29ae83">Mathematics</b><div class="muted">10:30 – 11:10</div><div class="bar"></div><div class="muted">10:30 <span style="float:right">22m left</span></div></div></div>
+<div class="row"><time>11:25</time><div><b style="--dot:#138fd8">Physics</b><div class="muted">11:25 – 12:05</div></div></div>
+<div class="row"><time>13:00</time><div><b style="--dot:#ee7823">English</b><div class="muted">13:00 – 13:40</div></div></div>
+</div>
+<div class="tabs" role="group" aria-label="Widget preview theme"><button aria-pressed="true">Light</button><button aria-pressed="false">Dark</button></div>
+</div></div>
+<section id="setup"><h2>First launch</h2>
+<ol><li><strong>Exit the original app</strong><br>If it’s running, right-click its icon near the Windows clock. Choose 退出广播 (Exit) and ask your school administrator to enter the Broadcast password.</li>
+<li><strong>Open Relay</strong><br>Right-click the ZIP, choose Extract All, then open <code>CampusRelay.exe</code>. Use the same PC and Windows account as before.</li>
+<li><strong>Click 连接校园广播 (Connect)</strong><br>Check the school server first. Once your class shows 在线 (Online), close the window. Relay stays in the tray.</li></ol>
+<details style="margin-top:24px;color:#44536a"><summary style="cursor:pointer;font-weight:600">I don’t see Connect</summary>
+Choose 选择原广播程序 and select <code>Broadcast.Classroom.exe</code>. To find it, right-click the original desktop shortcut and select Open file location. If you already see the blue waveform near the clock, Relay is running. No files need to be copied.</details>
+<details style="margin-top:16px;color:#44536a"><summary style="cursor:pointer;font-weight:600">Which password do I need?</summary>
+An existing valid binding requires no password to import. The original app requires the Broadcast administrator password to exit. Ask your school administrator to sign in if Relay needs a new binding. Windows administrator access cannot substitute for the Broadcast password.</details>
+</section>
+<section><h2>Make the desktop yours</h2>
+<ol><li><strong>Preview the layout</strong><br>Right-click the blue waveform icon and choose 个性化设置与预览. You can also preview from setup before signing in.</li>
+<li><strong>Move your cards</strong><br>Drag the timetable, notes, day counter, or corner timer directly on the desktop. Right-click a widget for corner placement. Positions are saved for your Windows account.</li>
+<li><strong>Manage individual items</strong><br>Choose 管理桌面内容 from the tray. Uncheck an item to hide it or choose 排在最前 to move a note to the front.</li></ol>
+<details style="margin-top:24px;color:#44536a"><summary style="cursor:pointer;font-weight:600">How do I change alert timing or mute speech?</summary>
+In 个性化设置与预览 → 隐私 → 广播预告, set fullscreen and banner delays and choose whether you can cancel a message during review. Turn off 启用广播预告 to display broadcasts immediately. Open 语音与启动 for speech volume, repeat limits, temporary quiet mode and startup prompts. Choose 应用设置 (Apply settings) to save and keep editing, or 保存并关闭 (Save and close) to finish.</details>
+<details style="margin-top:16px;color:#44536a"><summary style="cursor:pointer;font-weight:600">How do I change languages?</summary>
+Choose 应用语言 / App language from the tray or the personalization window. Relay offers 简体中文, English, 搞笑简体中文, and Unhinged English. School messages stay in their original language.</details>
+<details style="margin-top:16px;color:#44536a"><summary style="cursor:pointer;font-weight:600">Who controls screen previews?</summary>
+Open 屏幕预览与隐私 from the tray and expand 默认屏幕预览选项 (Default screen preview options). Before a request arrives, choose whether Relay asks, shares the live screen or selected media, declines, or ignores it. Choose 保存默认选项 to save your choice.</details>
+<details style="margin-top:16px;color:#44536a"><summary style="cursor:pointer;font-weight:600">Why is my timetable empty?</summary>
+Open 本周课表与小组件 from the tray to check sync status. Relay reconnects automatically. If today has no classes, choose 查看本周课表 to see other days. If the timetable is unavailable, ask your teacher whether it has been published and made visible. Choose 预览课表示例 to try a sample in settings.</details>
+</section>
+</main>
+<script>
+const buttons=document.querySelectorAll('button');
+buttons.forEach((button,i)=>button.onclick=()=>{
+  document.querySelector('.widget').classList.toggle('dark',i===1);
+  buttons.forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+});
+</script>
+</html>

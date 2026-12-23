@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>ClassSchedule</AssemblyName>
+    <RootNamespace>ClassSchedule</RootNamespace>
+    <SchedRoot Condition="'$(SchedRoot)' == ''">../../../../sched/src</SchedRoot>
+    <UI>$(SchedRoot)/ClassSchedule</UI>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Broadcast.Core/Broadcast.Core.csproj" />
+    <Resource Include="../Broadcast.Classroom/Assets/Fonts/*.otf" Link="Assets/Fonts/%(Filename)%(Extension)" />
+    <Compile Include="$(SchedRoot)/ClassSchedule.Core/ClassDefaults.cs;$(SchedRoot)/ClassSchedule.Core/SessionEdits.cs;$(SchedRoot)/ClassSchedule.Core/Models.cs;$(SchedRoot)/ClassSchedule.Core/TimeText.cs;$(SchedRoot)/ClassSchedule.Core/TermCalendar.cs;$(SchedRoot)/ClassSchedule.Core/ScheduleQueries.cs;$(SchedRoot)/ClassSchedule.Core/DayParser.cs;$(SchedRoot)/ClassSchedule.Core/OverlapLayout.cs" Link="Core/%(Filename).cs" />
+    <Compile Include="$(UI)/Views/ScheduleGridView.cs;$(UI)/Views/EventColumnPanel.cs;$(UI)/Views/Ui.cs;$(UI)/Views/Icon.cs;$(UI)/Views/Motion.cs;$(UI)/Services/ThemeManager.cs" Link="Views/%(Filename).cs" />
+    <Page Include="$(UI)/Themes/*.xaml" Link="Themes/%(Filename).xaml" />
+  </ItemGroup>
+</Project>

@@ -1,3 +1,4 @@
+using static Broadcast.Core.RelayText;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -17,7 +18,7 @@ internal static class BirthdayArt
 
     // A weekend birthday greeted on Friday carries its day.
     public static string Label(Celebration birthday, DateOnly today) =>
-        birthday.On == today ? birthday.Name : $"{birthday.Name}（{(birthday.On.DayOfWeek == DayOfWeek.Saturday ? "周六" : "周日")}）";
+        birthday.On == today ? birthday.Name : $"{birthday.Name}（{(birthday.On.DayOfWeek == DayOfWeek.Saturday ? L("周六") : L("周日"))}）";
 
     public static TextBlock Text(string text, double size, FontWeight weight = FontWeight.Bold) => new()
     {
@@ -40,7 +41,7 @@ internal static class BirthdayArt
         {
             Width = NotesWindow.ColumnWidth, Padding = new Thickness(14, 12), CornerRadius = new CornerRadius(12), Background = Background,
             BorderBrush = new SolidColorBrush(Color.Parse("#FDE047")), BorderThickness = new Thickness(2),
-            Child = new StackPanel { Spacing = 6, Children = { Text("🎂 生日快乐", 24), names } },
+            Child = new StackPanel { Spacing = 6, Children = { Text(L("🎂 生日快乐"), 24), names } },
         };
     }
 }

@@ -1,3 +1,4 @@
+using static Broadcast.Core.RelayText;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -9,7 +10,8 @@ public sealed class BackendException(string message, HttpStatusCode status) : Ex
 {
     public HttpStatusCode Status { get; } = status;
 }
-public sealed class SessionExpiredException() : Exception("设备登录已失效，请重新绑定");
+public sealed class SessionExpiredException() : Exception(L("设备登录已失效，请重新绑定"));
+public sealed record RpcResponse(HttpStatusCode Status, string Body);
 
 // Device sessions stay in memory: a restored disk would otherwise replay an already rotated refresh token.
 public sealed class BackendClient(ServiceConfig config, AuthSession? session = null, DeviceCredential? device = null) : IBackend, IFileTransferBackend, IDisposable
@@ -26,7 +28,7 @@ public sealed class BackendClient(ServiceConfig config, AuthSession? session = n
     {
         var result = await RequestAsync<AuthSession>("auth/v1/token?grant_type=password", new { email = Config.AdminEmail, password }, null, ct);
         if (!result.User.AppMetadata.TryGetValue("role", out var role) || role.GetString() != "admin")
-            throw new InvalidOperationException("此账号没有管理员权限");
+            throw new InvalidOperationException(L("此账号没有管理员权限"));
         Session = Normalize(result);
     }
 
@@ -71,6 +73,11 @@ public sealed class BackendClient(ServiceConfig config, AuthSession? session = n
     // For functions that return void: the server answers with an empty body, which is not JSON.
     public async Task RpcAsync(string name, object input, CancellationToken ct = default) =>
         await SendAsync("rest/v1/rpc/" + name, input, await AccessTokenAsync(ct), ct);
+    public async Task<RpcResponse> SendRpcAsync(RpcRequest request, string json, CancellationToken ct = default)
+    {
+        var input = request.Parse(json);
+        return await PostAsync("rest/v1/rpc/" + request.Name, input, await AccessTokenAsync(ct), ct);
+    }
     public async Task<T> ApiAsync<T>(object input, CancellationToken ct = default) =>
         await RequestAsync<T>("functions/v1/broadcast-api", input, await AccessTokenAsync(ct), ct, RegisterTimeout);
     public Task<RecoveryBatch> PendingDeliveriesAsync(CancellationToken ct) => RpcAsync<RecoveryBatch>("pending_deliveries", new { }, ct);
@@ -92,7 +99,7 @@ public sealed class BackendClient(ServiceConfig config, AuthSession? session = n
         request.Headers.CacheControl = new CacheControlHeaderValue { MaxAge = TimeSpan.Zero };
         request.Content = new ByteArrayContent(jpeg);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
-        using var response = await _http.SendAsync(request, limit.Token);
+        using var response = await TransmitAsync(request, "preview", limit.Token);
         response.EnsureSuccessStatusCode();
     }
 
@@ -103,9 +110,9 @@ public sealed class BackendClient(ServiceConfig config, AuthSession? session = n
         using var request = new HttpRequestMessage(HttpMethod.Get, Config.SupabaseUrl.TrimEnd('/') + "/storage/v1/object/authenticated/classroom-files/" + file.ObjectPath);
         request.Headers.Add("apikey", Config.SupabaseAnonKey);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await AccessTokenAsync(limit.Token));
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token);
+        using var response = await TransmitAsync(request, "file", limit.Token, HttpCompletionOption.ResponseHeadersRead);
         response.EnsureSuccessStatusCode();
-        if (response.Content.Headers.ContentLength is { } size && size != file.SizeBytes) throw new IOException("文件大小与发送记录不符");
+        if (response.Content.Headers.ContentLength is { } size && size != file.SizeBytes) throw new IOException(L("文件大小与发送记录不符"));
         await using var input = await response.Content.ReadAsStreamAsync(limit.Token);
         await using var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
         var buffer = new byte[81920];
@@ -114,10 +121,10 @@ public sealed class BackendClient(ServiceConfig config, AuthSession? session = n
         while ((count = await input.ReadAsync(buffer, limit.Token)) > 0)
         {
             total += count;
-            if (total > file.SizeBytes) throw new IOException("文件大小超出发送记录");
+            if (total > file.SizeBytes) throw new IOException(L("文件大小超出发送记录"));
             await output.WriteAsync(buffer.AsMemory(0, count), limit.Token);
         }
-        if (total != file.SizeBytes) throw new IOException("文件下载不完整");
+        if (total != file.SizeBytes) throw new IOException(L("文件下载不完整"));
     }
 
     private async Task<T> RequestAsync<T>(string path, object input, string? token, CancellationToken ct, TimeSpan? timeout = null) =>
@@ -125,26 +132,56 @@ public sealed class BackendClient(ServiceConfig config, AuthSession? session = n
 
     private async Task<string> SendAsync(string path, object input, string? token, CancellationToken ct, TimeSpan? timeout = null)
     {
+        var (status, text) = await PostAsync(path, input, token, ct, timeout);
+        if ((int)status is >= 200 and < 300) return text;
+        var detail = L("连接服务失败，请稍后重试");
+        try
+        {
+            using var error = JsonDocument.Parse(text);
+            if (error.RootElement.ValueKind == JsonValueKind.Object)
+                foreach (var field in new[] { "error_description", "msg", "message", "error" })
+                    if (error.RootElement.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String)
+                    { detail = value.GetString()!; break; }
+        }
+        catch (JsonException) { }
+        if (detail == "Invalid login credentials") detail = L("管理员密码错误");
+        throw new BackendException(detail, status);
+    }
+
+    private async Task<RpcResponse> PostAsync(string path, object input, string? token, CancellationToken ct, TimeSpan? timeout = null)
+    {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(timeout ?? RequestTimeout); ct = limit.Token;
         using var request = new HttpRequestMessage(HttpMethod.Post, Config.SupabaseUrl.TrimEnd('/') + "/" + path);
         request.Headers.Add("apikey", Config.SupabaseAnonKey);
         if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Content = new StringContent(JsonSerializer.Serialize(input, Json.Options), Encoding.UTF8, "application/json");
-        using var response = await _http.SendAsync(request, ct);
-        var text = await response.Content.ReadAsStringAsync(ct);
-        if (response.IsSuccessStatusCode) return text;
-        var detail = "连接服务失败，请稍后重试";
+        using var response = await TransmitAsync(request, path.Split('?')[0], ct);
+        return new(response.StatusCode, await response.Content.ReadAsStringAsync(ct));
+    }
+
+    public event Action<string>? Traffic;
+
+    private async Task<HttpResponseMessage> TransmitAsync(HttpRequestMessage request, string route,
+        CancellationToken ct, HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead)
+    {
+        var report = Traffic;
+        if (report is null) return await _http.SendAsync(request, completion, ct);
+
+        var started = DateTimeOffset.Now;
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        string result = "error";
         try
         {
-            using var error = JsonDocument.Parse(text);
-            foreach (var field in new[] { "error_description", "msg", "message", "error" })
-                if (error.RootElement.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String)
-                { detail = value.GetString()!; break; }
+            var response = await _http.SendAsync(request, completion, ct);
+            result = $"HTTP {(int)response.StatusCode}";
+            return response;
         }
-        catch (JsonException) { }
-        if (detail == "Invalid login credentials") detail = "管理员密码错误";
-        throw new BackendException(detail, response.StatusCode);
+        catch (OperationCanceledException) { result = "cancelled"; throw; }
+        finally
+        {
+            report($"{started:HH:mm:ss.fff}  {request.Method} {route}  {result}  {timer.ElapsedMilliseconds} ms");
+        }
     }
 
     public void Dispose() { _http.Dispose(); _refresh.Dispose(); }

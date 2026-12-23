@@ -36,10 +36,22 @@ Deno.serve({ hostname: '127.0.0.1', port: 54329 }, async request => {
     const input = await request.json();
     if (input.refresh_token === 'invalid') return Response.json({ error_description: 'Invalid Refresh Token: Refresh Token Not Found' }, { status: 400 });
     if (url.searchParams.get('grant_type') === 'password') {
+      if (input.password === 'teacher-password') return Response.json({
+        access_token: 'teacher-token', refresh_token: 'teacher-refresh', expires_in: 3600,
+        user: { id: '10000000-0000-4000-8000-000000000001', app_metadata: { role: 'admin' } }
+      });
       if (input.password !== 'device-password') return Response.json({ error_description: 'Invalid login credentials' }, { status: 400 });
       return Response.json({ access_token: 'device-token', refresh_token: 'device-refresh', expires_in: 3600, user: { id: device, app_metadata: { role: 'device' } } });
     }
     return Response.json({ access_token: 'rotated-token', refresh_token: 'rotated-refresh', expires_in: 3600, user: { id: device, app_metadata: { role: 'device' } } });
+  }
+  if (url.pathname === '/rest/v1/rpc/set_feedback_status') {
+    const input = await request.json();
+    if (request.method !== 'POST' || request.headers.get('apikey') !== 'fixture-key' || input.p_status !== 'open')
+      return Response.json({ message: 'invalid RPC request' }, { status: 400 });
+    return request.headers.get('Authorization') === 'Bearer teacher-token'
+      ? new Response(null, { status: 204 })
+      : Response.json({ message: 'teacher session required' }, { status: 403 });
   }
   // Like PostgREST, a function returning void answers 204 with an empty body.
   if (url.pathname === '/rest/v1/rpc/unbind_device') return new Response(null, { status: 204 });

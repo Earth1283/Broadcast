@@ -1,13 +1,14 @@
+using static Broadcast.Core.RelayText;
 using Broadcast.Core;
 using NAudio.Wave;
 
 namespace Broadcast.Classroom;
 
-internal sealed class AudioPlayer : IAudioPlayer
+internal sealed class AudioPlayer(bool speech = false) : IAudioPlayer
 {
     public async Task PlayAsync(byte[] audio, Action started, CancellationToken ct)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("音频播放需要 Windows");
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException(L("音频播放需要 Windows"));
         using var stream = new MemoryStream(audio, false);
         using var reader = new WaveFileReader(stream);
         using var output = new WaveOutEvent();
@@ -17,12 +18,21 @@ internal sealed class AudioPlayer : IAudioPlayer
             if (args.Exception is not null) completion.TrySetException(args.Exception);
             else completion.TrySetResult();
         };
-        output.Init(reader);
+        if (speech)
+        {
+            var samples = NAudio.Wave.WaveExtensionMethods.ToSampleProvider(reader);
+            var gain = new NAudio.Wave.SampleProviders.VolumeSampleProvider(samples)
+            {
+                Volume = Math.Clamp(RelayProfile.Load().Volume, 0, 100) / 100f,
+            };
+            output.Init(new NAudio.Wave.SampleProviders.SampleToWaveProvider16(gain));
+        }
+        else output.Init(reader);
         ct.ThrowIfCancellationRequested();
         output.Play(); started();
         using var cancel = ct.Register(output.Stop);
         await completion.Task.WaitAsync(reader.TotalTime + TimeSpan.FromSeconds(5), ct);
         ct.ThrowIfCancellationRequested();
-        if (reader.Position < reader.Length) throw new IOException("语音播放提前停止");
+        if (reader.Position < reader.Length) throw new IOException(L("语音播放提前停止"));
     }
 }

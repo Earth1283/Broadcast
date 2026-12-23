@@ -12,7 +12,7 @@ A broadcast system for a school with 13 classes (8-1 to 8-6 and 9-1 to 9-7). Tea
 | `apps/classroom/Broadcast.Core.Tests`, `Broadcast.Visual.Tests` | Logic tests and headless layout tests |
 | `supabase` | Migrations, the `broadcast-api` Edge Function and database tests |
 | `scripts` | Verification, Windows packaging, icon and asset generation |
-| `docs` | [Setup](docs/SETUP.md), [API contract](docs/CONTRACT.md), [Windows guide](docs/WINDOWS-GUIDE.md) (Chinese) |
+| `docs` | [Setup](docs/SETUP.md), [Backend map and Send window](docs/BACKEND.md), [API contract](docs/CONTRACT.md), [Windows guide](docs/WINDOWS-GUIDE.md) (Chinese) |
 
 Supabase provides auth, Postgres, Realtime and storage. Speech is synthesized on each classroom PC by Tencent Cloud TTS and is never stored.
 

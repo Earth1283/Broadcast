@@ -7,12 +7,37 @@ coverage/
 artifacts/
 *.tsbuildinfo
 *.log
+*.log.previous
+*.tmp
+Campus-Relay-win-*.zip
+Campus-Broadcast-win-*.zip
 
 # local config and secrets
 .env*
 !.env.example
 appsettings.local.json
+appsettings.json
+!/apps/classroom/Broadcast.Classroom/appsettings.json
 *.pem
+*.pfx
+*.p12
+*.key
+
+# Relay runtime data copied from a Windows user profile
+device.credential
+relay-profile.json
+schedule-client-config.json
+preview-*.json
+receipts-*.json
+files-????????-????-????-????-????????????
+ui-language.txt
+widget-position-*.json
+widget.json
+
+# Local traffic captures
+*.pcap
+*.pcapng
+*.har
 
 # editors and OS
 .vs/

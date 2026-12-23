@@ -4,9 +4,20 @@
     <PackageReference Include="Avalonia.Headless" Version="11.3.21" />
     <PackageReference Include="Avalonia.Skia" Version="11.3.21" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.21" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
+    <Compile Include="../Broadcast.Classroom/SetupWindow.cs;../Broadcast.Classroom/ImportGuide.cs;../Broadcast.Classroom/ConfigLocation.cs;../Broadcast.Classroom/LocalState.cs" Link="%(Filename).cs" />
+    <AvaloniaResource Include="../Broadcast.Classroom/Assets/relay.png" Link="Assets/relay.png" />
+    <AvaloniaResource Include="../Broadcast.Classroom/Assets/Fonts/*.otf" Link="Assets/Fonts/%(Filename)%(Extension)" />
     <ProjectReference Include="../Broadcast.Core/Broadcast.Core.csproj" />
     <Compile Include="../Broadcast.Classroom/BroadcastWindow.cs" Link="BroadcastWindow.cs" />
+    <Compile Include="../Broadcast.Classroom/StatusWindow.cs" Link="StatusWindow.cs" />
+    <Compile Include="../Broadcast.Classroom/PreviewConsentWindow.cs;../Broadcast.Classroom/PreviewSource.cs" Link="%(Filename).cs" />
+    <Compile Include="../Broadcast.Classroom/SendWindow.cs" Link="SendWindow.cs" />
+    <Compile Include="../Broadcast.Classroom/RequestForm.cs" Link="RequestForm.cs" />
+    <Compile Include="../Broadcast.Classroom/TopologyWindow.cs" Link="TopologyWindow.cs" />
     <Compile Include="../Broadcast.Classroom/BannerWindow.cs" Link="BannerWindow.cs" />
+    <Compile Include="../Broadcast.Classroom/DesktopItemsWindow.cs" Link="DesktopItemsWindow.cs" />
+    <Compile Include="../Broadcast.Classroom/ReviewWindow.cs" Link="ReviewWindow.cs" />
     <Compile Include="../Broadcast.Classroom/WindowLayer.cs" Link="WindowLayer.cs" />
     <Compile Include="../Broadcast.Classroom/StateWindows.cs" Link="StateWindows.cs" />
     <Compile Include="../Broadcast.Classroom/Backdrop.cs" Link="Backdrop.cs" />

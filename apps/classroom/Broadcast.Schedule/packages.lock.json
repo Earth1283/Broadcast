@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows7.0": {
+      "Microsoft.NET.ILLink.Tasks": {
+        "type": "Direct",
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "SDvVW+daZIa+XR283tPEqx1QIucGmKTA3NiG+wIGQzh0dZyBZ3ItjxJG540i1LzOb0/sqHj50G3kKOJogsIcgA=="
+      },
+      "broadcast.core": {
+        "type": "Project"
+      }
+    },
+    "net10.0-windows7.0/win-x64": {}
+  }
+}

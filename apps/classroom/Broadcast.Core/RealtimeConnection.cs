@@ -1,3 +1,4 @@
+using static Broadcast.Core.RelayText;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -51,7 +52,7 @@ public sealed class RealtimeConnection(BackendClient backend, TimeSpan? keepAliv
             while (!ct.IsCancellationRequested)
             {
                 var tick = timer.WaitForNextTickAsync(ct).AsTask();
-                if (await Task.WhenAny(receiveTask, tick) == receiveTask) { await receiveTask; throw new IOException("实时连接已关闭"); }
+                if (await Task.WhenAny(receiveTask, tick) == receiveTask) { await receiveTask; throw new IOException(L("实时连接已关闭")); }
                 await tick;
                 var currentToken = await backend.AccessTokenAsync(ct);
                 if (currentToken != token)
@@ -91,23 +92,23 @@ public sealed class RealtimeConnection(BackendClient backend, TimeSpan? keepAliv
                     do
                     {
                         result = await socket.ReceiveAsync(buffer.AsMemory(), life.Token);
-                        if (result.MessageType == WebSocketMessageType.Close) throw new IOException("实时连接已关闭");
+                        if (result.MessageType == WebSocketMessageType.Close) throw new IOException(L("实时连接已关闭"));
                         stream.Write(buffer, 0, result.Count);
-                        if (stream.Length > 1024 * 1024) throw new IOException("实时消息过大");
+                        if (stream.Length > 1024 * 1024) throw new IOException(L("实时消息过大"));
                     } while (!result.EndOfMessage);
                     using var doc = JsonDocument.Parse(stream.ToArray());
                     var root = doc.RootElement;
                     var kind = root.GetProperty("event").GetString();
                     var payload = root.GetProperty("payload");
-                    if (kind == "phx_error" || kind == "phx_close") throw new IOException("实时订阅已断开");
+                    if (kind == "phx_error" || kind == "phx_close") throw new IOException(L("实时订阅已断开"));
                     if (kind == "phx_reply")
                     {
-                        if (payload.GetProperty("status").GetString() == "error") throw new IOException("实时订阅失败");
+                        if (payload.GetProperty("status").GetString() == "error") throw new IOException(L("实时订阅失败"));
                         if (root.GetProperty("ref").GetString() == heartbeatRef) heartbeatAck?.TrySetResult();
                     }
                     if (kind == "system" && payload.TryGetProperty("extension", out var extension) && extension.GetString() == "postgres_changes")
                     {
-                        if (payload.GetProperty("status").GetString() != "ok") throw new IOException("数据库订阅尚未就绪");
+                        if (payload.GetProperty("status").GetString() != "ok") throw new IOException(L("数据库订阅尚未就绪"));
                         ready.TrySetResult();
                     }
                     if (kind != "postgres_changes") continue;

@@ -1,3 +1,4 @@
+using Broadcast.Classroom;
 using Broadcast.Core;
 using System.Collections.Concurrent;
 using System.Net.Http.Json;
@@ -5,7 +6,14 @@ using System.Text.Json;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("Per-user appearance saves, migrates and recovers", Personalization),
+    ("All four app locales resolve, fall back and persist", Languages),
+    ("Local audio limits and quiet mode preserve receipts", LocalAudio),
+    ("External configuration validates, persists and pins the server", ConfigFiles),
+    ("Review controls both lanes and preserves original receipts", ReviewAlerts),
+    ("Queued receipts omit local review and mute details", LegacyPrivateReceipts),
     ("Preview boundaries, retries and duplicate suppression", Preview),
+    ("Send RPC examples and argument schemas agree", SendSchemas),
     ("Repeated audio synthesizes once and reports playback in order", Repeats),
     ("Zero repeats is an intentional text-only broadcast", ZeroRepeats),
     ("A newer broadcast interrupts one waiting to be closed, which returns afterwards", ManualCloseInterrupted),
@@ -21,6 +29,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("A newer banner replaces the current one", BannerReplace),
     ("Display items appear and end on the server clock, countdowns linger", DisplaySchedule),
     ("Unchanged display state is not re-applied, removal is", DisplayDiff),
+    ("Schedule loading, unavailable, offline, untimed and empty states", ScheduleViews),
     ("The schedule shows the local weekday's lessons, Monday to Friday", ScheduleDays),
     ("Lessons take the grade's bells in order, and a rest row the gap between them", ScheduleTimes),
     ("Birthdays are greeted on the day, and weekend ones on Friday", BirthdayDays),
@@ -46,6 +55,8 @@ if (args.Contains("--realtime"))
     catch (Exception e) { failed++; Console.WriteLine("FAIL Device sign-in: " + e.Message); }
     try { await VoidRpcSmoke(); Console.WriteLine("PASS A function returning void accepts the empty response"); }
     catch (Exception e) { failed++; Console.WriteLine("FAIL Void RPC: " + e.Message); }
+    try { await SendRpcSmoke(); Console.WriteLine("PASS Send uses the authenticated RPC route and preserves error and empty responses"); }
+    catch (Exception e) { failed++; Console.WriteLine("FAIL Send RPC: " + e.Message); }
 }
 return failed == 0 ? 0 : 1;
 
@@ -152,6 +163,58 @@ static async Task VoidRpcSmoke()
     await backend.RpcAsync("unbind_device", new { p_classroom = "8-1" });
 }
 
+static Task SendSchemas()
+{
+    foreach (var request in RpcRequests.Device.Concat(RpcRequests.TeacherAccount))
+    {
+        Check(request.Parse(request.Example()).ValueKind == JsonValueKind.Object, request.Label);
+        using var schema = JsonDocument.Parse(request.Schema());
+        Check(schema.RootElement.GetProperty("type").GetString() == "object", request.Label);
+    }
+
+    var heartbeat = RpcRequests.Device.Single(request => request.Name == "device_heartbeat");
+    var required = RpcRequests.Device.Single(request => request.Name == "start_delivery");
+    Reject(heartbeat, "[]");
+    Reject(heartbeat, """{"p_connected":"true"}""");
+    Reject(heartbeat, """{"p_connected":true,"p_connected":false}""");
+    Reject(heartbeat, """{"device_id":"mine"}""");
+    Reject(required, "{}");
+    Reject(required, """{"p_delivery":"invalid"}""");
+    var banner = RpcRequests.TeacherAccount.Single(request => request.Label == "create_broadcast · banner");
+    var example = banner.Example();
+    Reject(banner, example.Replace("\"banner\"", "\"fullscreen\"", StringComparison.Ordinal));
+    Reject(banner, example.Replace("\"Test\"", "42", StringComparison.Ordinal));
+    Check(banner.Parse(example).GetProperty("p_id").GetGuid() != banner.Parse(banner.Example()).GetProperty("p_id").GetGuid());
+    return Task.CompletedTask;
+
+    static void Reject(RpcRequest request, string input)
+    {
+        try { request.Parse(input); }
+        catch (FormatException) { return; }
+        throw new Exception("Invalid arguments were accepted for " + request.Label);
+    }
+}
+
+static async Task SendRpcSmoke()
+{
+    var config = new ServiceConfig("http://127.0.0.1:54329", "fixture-key");
+    using var device = new BackendClient(config, device: new DeviceCredential(
+        "20000000-0000-4000-8000-000000000001", "device@devices.broadcast.invalid", "device-password"));
+    var request = RpcRequests.TeacherAccount.Single(request => request.Name == "set_feedback_status");
+    var json = request.Example();
+    var traffic = new List<string>();
+    device.Traffic += traffic.Add;
+    var rejected = await device.SendRpcAsync(request, json);
+    Check(traffic.Count == 2 && traffic[0].Contains("POST auth/v1/token  HTTP 200") &&
+        traffic[1].Contains("POST rest/v1/rpc/set_feedback_status  HTTP 403") &&
+        traffic.All(line => !line.Contains("password") && !line.Contains("fixture")));
+    Check(rejected.Status == System.Net.HttpStatusCode.Forbidden && rejected.Body.Contains("teacher session required"));
+    using var teacher = new BackendClient(config);
+    await teacher.LoginAdminAsync("teacher-password");
+    var accepted = await teacher.SendRpcAsync(request, json);
+    Check(accepted.Status == System.Net.HttpStatusCode.NoContent && accepted.Body.Length == 0);
+}
+
 static async Task RealtimeSmoke()
 {
     using var backend = new BackendClient(new ServiceConfig("http://127.0.0.1:54329", "fixture-public-key"),
@@ -196,26 +259,353 @@ static async Task Receipt(Harness h, Guid id, string kind)
         await Task.Delay(5, timeout.Token);
     }
 }
+static Task Personalization()
+{
+    var dir = Directory.CreateTempSubdirectory("relay-settings-");
+    try
+    {
+        var f = dir.FullName;
+        File.WriteAllText(Path.Combine(f, "widget.json"), """{"WidgetScale":125}""");
+        File.WriteAllText(Path.Combine(f, "review.disabled"), "");
+        var previous = RelayProfile.Load(f);
+        Check(!previous.ReviewEnabled && previous.ReviewSeconds(banner: false) == 0 && previous.ReviewSeconds(banner: true) == 0);
+        Check((previous with { ReviewEnabled = true }).ReviewSeconds(banner: false) == 15);
+        var draft = previous with { NotesCorner = "BL", DaysCorner = "TR", Gap = 18, ShowBirthdays = false,
+            FullscreenReview = 10, BannerReview = 5, CancelInReview = false, QuietUntil = DateTimeOffset.UtcNow.AddMinutes(5) };
+        Check(RelayProfile.Load(f).NotesCorner == "TR");
+        draft.Save(f);
+        var reopened = RelayProfile.Load(f);
+        Check(reopened.NotesCorner == "BL" && reopened.Gap == 18 && !reopened.ShowBirthdays);
+        Check(reopened.Schedule?.GetProperty("WidgetScale").GetInt32() == 125);
+        Check(!reopened.ShowScheduleWidget);
+        Check(new RelayProfile().ShowScheduleWidget);
+        var shownWidget = draft with { Schedule = JsonSerializer.SerializeToElement(new { WidgetEnabled = true }) };
+        Check(shownWidget.ShowScheduleWidget);
+        var hiddenWidget = draft with { Schedule = JsonSerializer.SerializeToElement(new { WidgetEnabled = false }) };
+        Check(!hiddenWidget.ShowScheduleWidget);
+        Check(reopened.Repeats(2, DateTimeOffset.UtcNow) == 0 && reopened.Repeats(2, DateTimeOffset.UtcNow.AddHours(1)) == 2);
+        Check(!reopened.ReviewEnabled && !reopened.CancelInReview);
+        Check(reopened.ReviewSeconds(banner: false) == 0 && reopened.ReviewSeconds(banner: true) == 0);
+        var enabled = reopened with { ReviewEnabled = true };
+        Check(enabled.ReviewSeconds(banner: false) == 10 && enabled.ReviewSeconds(banner: true) == 5);
+        File.WriteAllText(Path.Combine(f, "relay-profile.json"), "{");
+        Check(RelayProfile.Load(f).ShowBirthdays);
+    }
+    finally { dir.Delete(true); }
+    return Task.CompletedTask;
+}
+
+static Task Languages()
+{
+    var folder = Directory.CreateTempSubdirectory("relay-language-");
+    try
+    {
+        Check(RelayText.LoadLanguage(folder.FullName) == "zh-CN");
+        foreach (var (code, name) in RelayText.Languages)
+        {
+            Check(!string.IsNullOrWhiteSpace(name));
+            RelayText.SaveLanguage(code, folder.FullName);
+            var loaded = RelayText.LoadLanguage(folder.FullName);
+            Check(loaded == code);
+            RelayText.UseLanguage(loaded);
+            Check(RelayText.L("{0}{1} 秒后过期", "", 3).Contains('3'));
+            Check(RelayText.L("老师自定义的文字") == "老师自定义的文字");
+        }
+        Check(RelayText.In("en-US-fun", "停止共享") == "Stop sharing");
+        Check(RelayText.In("en-US-fun", "今天没有课程") != RelayText.In("en-US", "今天没有课程"));
+        Check(RelayText.In("zh-CN-fun", "今天没有课程") != RelayText.In("zh-CN", "今天没有课程"));
+        RelayText.SaveLanguage("unsupported", folder.FullName);
+        Check(RelayText.LoadLanguage(folder.FullName) == "zh-CN");
+    }
+    finally
+    {
+        RelayText.UseLanguage("zh-CN");
+        folder.Delete(recursive: true);
+    }
+    return Task.CompletedTask;
+}
+
+static async Task LocalAudio()
+{
+    foreach (var limit in new[] { 0, 1, 2 })
+    {
+        await using var h = new Harness(profile: new RelayProfile { RepeatLimit = limit });
+        var alert = h.Item("speech") with { RepeatCount = 3 };
+        h.Backend.Items = [alert];
+        await h.Start();
+        await Receipt(h, alert.DeliveryId, "finished");
+        Check(h.Display.Shown.Count == 1 && h.Audio.Played == limit);
+        Check(h.Speech.Calls == (limit > 0 ? 1 : 0));
+        Check(h.Backend.Receipts.Any(r => r.Event == "played") == (limit > 0));
+        Check(h.Backend.Receipts.Any(r => r.Event == "audio_failed") == (limit == 0));
+        Check(h.Backend.Receipts.All(r => r.Error is null));
+    }
+}
+
+static Task ConfigFiles()
+{
+    var folder = Directory.CreateTempSubdirectory("broadcast-config-");
+    var app = folder.FullName;
+    var state = Path.Combine(app, "profile");
+    var location = new ConfigLocation(app, state);
+    var config = new ServiceConfig("https://school.example", "anon", "admin@example.org",
+        new TencentTtsConfig("id", "test-secret"));
+    var other = config with { SupabaseUrl = "https://other.example" };
+    var selected = Path.Combine(app, "custom.json");
+    void Write(string path, ServiceConfig value) => File.WriteAllText(path, JsonSerializer.Serialize(value, Json.Options));
+    void Reject<T>(Action action) where T : Exception
+    {
+        try { action(); } catch (T) { return; }
+        throw new Exception("Expected " + typeof(T).Name);
+    }
+    Check(!location.Load().IsConfigured);
+    Write(Path.Combine(app, "appsettings.json"), other);
+    Write(Path.Combine(app, "appsettings.local.json"), config);
+    Check(location.Load() == config, "Local override lost");
+    var original = ConfigLocation.ResolveSource(Path.Combine(app, "Broadcast.Classroom.exe"), false);
+    Check(original == Path.Combine(app, "appsettings.local.json"));
+    Check(ConfigLocation.ResolveSource(app, true) == original);
+    Check(ConfigLocation.ResolveSource(selected, false) == selected);
+    Reject<InvalidDataException>(() => ConfigLocation.ResolveSource(Path.Combine(app, "CampusRelay.exe"), false));
+    File.WriteAllText(selected, "{");
+    Reject<JsonException>(() => ConfigLocation.Read(selected));
+    File.WriteAllText(selected, "{}");
+    Reject<InvalidDataException>(() => ConfigLocation.Read(selected));
+    Write(selected, other);
+    Reject<InvalidDataException>(() => location.Save(selected, other, config));
+    Write(selected, config);
+    location.Save(selected, config, config);
+    Check(!File.ReadAllText(Directory.GetFiles(state).Single()).Contains("test-secret"));
+    var restarted = new ConfigLocation(app, state);
+    Check(restarted.Load() == config && restarted.CurrentPath == selected);
+    Write(selected, other);
+    Reject<InvalidDataException>(() => restarted.Load());
+    Reject<InvalidDataException>(() => restarted.Save(selected, config, config));
+    File.Delete(selected);
+    Reject<FileNotFoundException>(() => restarted.Load());
+    folder.Delete(true);
+    return Task.CompletedTask;
+}
+
+static async Task LegacyPrivateReceipts()
+{
+    var folder = Directory.CreateTempSubdirectory("relay-receipts-");
+    try
+    {
+        var path = Path.Combine(folder.FullName, "outbox.json");
+        var old = new Receipt(Guid.NewGuid(), "failed", DateTimeOffset.UtcNow, "教室端已取消显示");
+        var failed = old with { DeliveryId = Guid.NewGuid(), Error = "确认期间广播已过期" };
+        var edited = failed with { DeliveryId = Guid.NewGuid(), Error = "教室端已修改内容，未按原文显示" };
+        var replaced = failed with { DeliveryId = Guid.NewGuid(), Error = "确认期间被新横幅替换" };
+        var muted = failed with { DeliveryId = Guid.NewGuid(), Event = "audio_failed", Error = "教室端已静音" };
+        var other = failed with { DeliveryId = Guid.NewGuid(), Error = "广播显示未完成" };
+        File.WriteAllText(path, JsonSerializer.Serialize(new[] { old, failed, edited, replaced, muted, other }, Json.Options));
+        var backend = new FakeBackend();
+        await new ReceiptOutbox(path).FlushAsync(backend, default);
+        Check(backend.Receipts.SequenceEqual([failed with { Error = null }, edited with { Error = null },
+            replaced with { Error = null }, muted with { Error = null }, other]));
+    }
+    finally { folder.Delete(recursive: true); }
+}
+
+static async Task ReviewAlerts()
+{
+    foreach (var style in new[] { "fullscreen", "banner" })
+    foreach (var answer in new[] { "original", "edited" })
+    {
+        var choice = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var h = new Harness((_, ct) => choice.Task.WaitAsync(ct));
+        var item = h.Item("original") with { Style = style, RepeatCount = 0 };
+        h.Backend.Items = [item];
+        await h.Start();
+        await Receipt(h, item.DeliveryId, "received");
+        Check(h.Display.Shown.IsEmpty && h.Banners.Shown.IsEmpty);
+        choice.SetResult(answer);
+        await Receipt(h, item.DeliveryId, answer == "original" ? "finished" : "failed");
+        var shown = style == "banner" ? h.Banners.Shown : h.Display.Shown;
+        await Until(() => !shown.IsEmpty);
+        Check(shown.Single().Body == answer);
+        if (answer == "edited") Check(shown.Single().TeacherName == "本地修改");
+        Check(h.Backend.Receipts.All(r => r.Error is null));
+        await h.Outbox.FlushAsync(h.Backend, default);
+        Check(h.Backend.Receipts.Any(r => r.Event == "displayed") == (answer == "original"));
+    }
+    foreach (var style in new[] { "fullscreen", "banner" })
+    {
+        await using var h = new Harness((item, _) => Task.FromResult<string?>(item.Body == "skip" ? null : item.Body));
+        var skipped = h.Item("skip") with { Style = style };
+        var followUp = h.Item("next") with { Style = style, CreatedAt = skipped.CreatedAt.AddMilliseconds(1) };
+        h.Backend.Items = [skipped, followUp];
+        await h.Start();
+        await Receipt(h, followUp.DeliveryId, "finished");
+        var shown = style == "banner" ? h.Banners.Shown : h.Display.Shown;
+        Check(shown.Single().DeliveryId == followUp.DeliveryId);
+        Check(h.Backend.Claims.ContainsKey(skipped.DeliveryId));
+        Check(h.Backend.Receipts.Where(receipt => receipt.DeliveryId == skipped.DeliveryId)
+            .Select(receipt => receipt.Event).SequenceEqual(["received"]));
+    }
+
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    await using var banners = new Harness(async (item, ct) =>
+    {
+        if (item.Body == "older")
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+        return item.Body;
+    });
+    var old = banners.Item("older") with { Style = "banner" };
+    var next = banners.Item("newer") with { Style = "banner" };
+    banners.Backend.Items = [old];
+    await banners.Start();
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    banners.Backend.Items = [next];
+    await banners.Queue.SyncAsync(default);
+    await Receipt(banners, old.DeliveryId, "failed");
+    await Receipt(banners, next.DeliveryId, "finished");
+    Check(banners.Banners.Shown.Single().Body == "newer");
+    Check(banners.Backend.Receipts.All(r => r.Error is null));
+
+    await using var expired = new Harness(async (_, ct) => { await Task.Delay(Timeout.Infinite, ct); return "late"; });
+    var late = expired.Item("late") with { ExpiresAt = DateTimeOffset.UtcNow.AddMilliseconds(300) };
+    expired.Backend.Items = [late];
+    await expired.Start();
+    await Receipt(expired, late.DeliveryId, "failed");
+    Check(expired.Display.Shown.IsEmpty);
+    Check(expired.Backend.Receipts.All(r => r.Error is null));
+}
+
 static async Task Preview()
 {
     var start = DateTimeOffset.UtcNow;
-    var plan = new PreviewPlan("8-1", start, [new(start, start.AddMinutes(10))]);
-    int captures = 0, attempts = 0;
+    var window = new PreviewWindow(start, start.AddMinutes(10));
+    var plan = new PreviewPlan("8-1", start, [window, new(start.AddHours(1), start.AddHours(1).AddMinutes(10))]);
+    List<(PreviewChoice Choice, int Sample)> captures = [];
+    var attempts = 0;
     byte pixel = 1;
-    var uploader = new PreviewUploader(() => { captures++; return [pixel]; },
-        (_, _, _) => ++attempts == 1 ? Task.FromException(new IOException()) : Task.CompletedTask);
-    await uploader.TickAsync(null, start, default);
-    await uploader.TickAsync(plan, start.AddSeconds(-1), default);
-    await uploader.TickAsync(plan, start.AddMinutes(10), default);
-    if (captures != 0) throw new Exception("captured outside break");
-    try { await uploader.TickAsync(plan, start, default); } catch (IOException) { }
-    await uploader.TickAsync(plan, start.AddSeconds(30), default);
-    await uploader.TickAsync(plan, start.AddMinutes(1), default);
-    if (attempts != 2 || captures != 3) throw new Exception("retry or deduplication failed");
+    var allowByDefault = false;
+    var uploader = new PreviewUploader((choice, sample, _) =>
+    {
+        captures.Add((choice, sample));
+        return Task.FromResult<byte[]>([pixel]);
+    }, (classroom, _, _) =>
+    {
+        Check(classroom == "8-1");
+        return ++attempts == 1 ? Task.FromException(new IOException()) : Task.CompletedTask;
+    }, _ => allowByDefault ? new(PreviewMode.Live) : null);
+    List<PreviewStatus> changes = [];
+    uploader.Changed += changes.Add;
+
+    uploader.UpdateRequest(plan, start.AddSeconds(-1));
+    await uploader.TickAsync(start.AddSeconds(-1), default);
+    Check(uploader.Status.Request is null);
+    uploader.UpdateRequest(plan, start);
+    var request = uploader.Status.Request ?? throw new Exception("Missing preview request");
+    Check(uploader.Status.Choice is null);
+    await uploader.TickAsync(start, default);
+    foreach (var mode in new[] { PreviewMode.Decline, PreviewMode.Ignore })
+    {
+        uploader.SetChoice(request, new(mode));
+        uploader.UpdateRequest(plan, start);
+        await uploader.TickAsync(start, default);
+        Check(uploader.Status.Choice?.Mode == mode);
+    }
+    Check(captures.Count == 0 && attempts == 0);
+
+    var media = new PreviewChoice(PreviewMode.Folder, "chosen");
+    uploader.SetChoice(request, media);
+    try { await uploader.TickAsync(start, default); } catch (IOException) { }
+    Check(uploader.Status.Error is not null && uploader.Status.LastUploadedAt is null);
+    await uploader.TickAsync(start.AddSeconds(29), default);
+    await uploader.TickAsync(start.AddSeconds(30), default);
+    var countAfterUpload = changes.Count;
+    await uploader.TickAsync(start.AddMinutes(1), default);
+    Check(attempts == 2 && captures.SequenceEqual(new[] { (media, 0), (media, 0), (media, 1) }));
+    Check(uploader.Status.Error is null && uploader.Status.LastUploadedAt == start.AddSeconds(30));
+    Check(changes.Count == countAfterUpload, "An identical frame changed the displayed upload state");
+
     pixel++;
-    await uploader.TickAsync(plan, start.AddMinutes(2), default);
-    await uploader.TickAsync(plan with { Since = start.AddMinutes(3) }, start.AddMinutes(3), default);
-    if (attempts != 4) throw new Exception("missed changed image or new session");
+    await uploader.TickAsync(start.AddMinutes(2), default);
+    Check(uploader.Status.LastUploadedAt == start.AddMinutes(2) && changes[^1].LastUploadedAt == start.AddMinutes(2));
+    await uploader.TickAsync(window.EndsAt, default);
+    Check(attempts == 3 && captures.Count == 4);
+    allowByDefault = true;
+    var next = start.AddHours(1);
+    uploader.UpdateRequest(plan, next);
+    Check(uploader.Status.Choice?.Mode == PreviewMode.Live && uploader.Status.LastUploadedAt is null);
+    uploader.SetChoice(request, new(PreviewMode.Decline)); // A stale dialog cannot control a new request.
+    await uploader.TickAsync(next, default);
+    Check(attempts == 4 && captures.Last() == (new PreviewChoice(PreviewMode.Live), 0));
+    uploader.UpdateRequest(null, next);
+    Check(uploader.Status.Request is null);
+
+    var folder = Directory.CreateTempSubdirectory();
+    try
+    {
+        var device = Guid.NewGuid();
+        var preferences = new PreviewPreferences(folder.FullName, device);
+        Check(preferences.ChoiceFor(request) is null);
+        File.WriteAllText(Path.Combine(folder.FullName, $"preview-{device:N}.json"), """{"AutoLive":true}""");
+        Check(preferences.DefaultChoice?.Mode == PreviewMode.Live);
+        preferences.Remember(request, new(PreviewMode.Decline));
+        var restarted = new PreviewPreferences(folder.FullName, device);
+        Check(restarted.ChoiceFor(request)?.Mode == PreviewMode.Decline);
+        Check(restarted.ChoiceFor(request with { Since = next })?.Mode == PreviewMode.Live);
+        restarted.Remember(request, media);
+        Check(preferences.ChoiceFor(request)?.Mode == PreviewMode.Ignore);
+        Check(new PreviewPreferences(folder.FullName, Guid.NewGuid()).ChoiceFor(request) is null);
+        restarted.SetDefault(null, request with { Since = next });
+        Check(preferences.DefaultChoice is null);
+        Check(preferences.ChoiceFor(request with { Since = next })?.Mode == PreviewMode.Ignore);
+        Check(preferences.ChoiceFor(request with { Since = next.AddHours(1) }) is null);
+
+        var pickedFile = Path.Combine(folder.FullName, "chosen.png");
+        File.WriteAllText(pickedFile, "sample");
+        var fileChoice = new PreviewChoice(PreviewMode.File, pickedFile);
+        var folderChoice = new PreviewChoice(PreviewMode.Folder, folder.FullName);
+        var freshRequest = request with { Since = next.AddHours(1) };
+        List<PreviewChoice> used = [];
+        var idle = new PreviewUploader((choice, _, _) =>
+        {
+            used.Add(choice);
+            return Task.FromResult<byte[]>([1]);
+        }, (_, _, _) => Task.CompletedTask, preferences.ChoiceFor);
+        idle.ChangeDefault(preferences, fileChoice);
+        await idle.TickAsync(start, default);
+        Check(idle.Status.Request is null && used.Count == 0);
+        Check(restarted.DefaultChoice == fileChoice);
+        Check(restarted.ChoiceFor(freshRequest) == fileChoice);
+        File.Delete(pickedFile);
+        Check(restarted.ChoiceFor(freshRequest) is null);
+
+        idle.ChangeDefault(preferences, folderChoice);
+        idle.UpdateRequest(plan with { Since = freshRequest.Since }, start);
+        await idle.TickAsync(start, default);
+        Check(used.SequenceEqual([folderChoice]));
+        idle.ChangeDefault(preferences, new(PreviewMode.Decline));
+        Check(idle.Status.Choice?.Mode == PreviewMode.Ignore);
+        Check(restarted.ChoiceFor(freshRequest)?.Mode == PreviewMode.Ignore);
+        Check(restarted.ChoiceFor(freshRequest with { Since = next.AddHours(2) })?.Mode == PreviewMode.Decline);
+        idle.ChangeDefault(preferences, new(PreviewMode.Ignore));
+        Check(restarted.DefaultChoice?.Mode == PreviewMode.Ignore);
+    }
+    finally { folder.Delete(recursive: true); }
+
+    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var stopped = new PreviewUploader(async (_, _, _) =>
+    {
+        entered.SetResult();
+        await release.Task;
+        return [1];
+    }, (_, _, _) => throw new Exception("Stopped preview must not upload"), _ => new(PreviewMode.Live));
+    stopped.UpdateRequest(plan, start);
+    var inFlight = stopped.TickAsync(start, default);
+    await entered.Task;
+    stopped.SetChoice(request, new(PreviewMode.Decline));
+    release.SetResult();
+    await inFlight;
 }
 
 static async Task Repeats()
@@ -404,6 +794,32 @@ static Task ScheduleTimes()
         is { Catalog.Bells.Length: 5 } beat && beat.Catalog.Subjects["math"].Label == "数学 Math", "Catalog JSON not read");
     return Task.CompletedTask;
 }
+static async Task ScheduleViews()
+{
+    var date = new DateOnly(2026, 10, 12);
+    var state = new DisplayState(new FakeScreen(), new ServerClock());
+    var updates = new List<ScheduleSnapshot>();
+    state.WeekChanged += updates.Add;
+    using var stop = new CancellationTokenSource();
+    var running = state.RunAsync(stop.Token);
+    Check(updates.Count == 0, "Startup published a fake empty week");
+    await state.UpdateAsync([], null, null, default);
+    Check(updates.Single().Available == false);
+    stop.Cancel();
+    try { await running; } catch (OperationCanceledException) { }
+    ScheduleView View(ScheduleSnapshot? s, bool day = false, bool offline = false) =>
+        ScheduleSnapshot.View(s, date, day, offline);
+    Check(View(null) == ScheduleView.Connecting && View(null, offline: true) == ScheduleView.Offline);
+    Check(View(updates.Single()) == ScheduleView.Unavailable);
+    Check(View(new(true, [])) == ScheduleView.EmptyWeek);
+    var untimed = new Lesson("艺术", false, null, null);
+    var next = new ScheduleSnapshot(true, [new(date.AddDays(1), [new Lesson("数学", false, new(9, 0), new(9, 45))])]);
+    Check(View(next, true) == ScheduleView.EmptyDay);
+    Check(View(next, offline: true) == ScheduleView.Grid);
+    var mixed = new ScheduleSnapshot(true, [new(date, [untimed]), .. next.Days]);
+    Check(View(mixed, true) == ScheduleView.Untimed && View(mixed) == ScheduleView.Grid);
+}
+
 static async Task ScheduleDays()
 {
     string[][] week = [["english", "lunch"], ["math"], [], ["art"], ["club"]];
@@ -412,6 +828,9 @@ static async Task ScheduleDays()
     Check(DisplayState.Today(week, null, At(16))?.Lessons.Single().Name == "club", "Friday");
     Check(DisplayState.Today(week, null, At(14)) is null && DisplayState.Today(week, null, At(17)) is null && DisplayState.Today(week, null, At(18)) is null, "Empty day or weekend shown");
     var makeup = JsonSerializer.Deserialize<Catalog>("""{"subjects":{},"bells":[[],["09:25-10:05"],[],[],[]],"makeup_days":{"2026-10-17":2,"2026-10-18":5}}""", Json.Options);
+    var projected = DisplayState.CurrentWeek(week, makeup, At(18));
+    Check(projected.Select(d => d.Date.Day).SequenceEqual([12, 13, 15, 16, 17, 18])
+        && projected[4].Lessons.Single().Start == new TimeOnly(9, 25), "Weekly grid lost makeup bells");
     var saturday = DisplayState.Today(week, makeup, At(17));
     Check(saturday?.Date == new DateOnly(2026, 10, 17) && saturday.Lessons.Single().Name == "math"
         && saturday.Lessons.Single().Start == new TimeOnly(9, 25), "Saturday should borrow Tuesday lessons and bells");
@@ -420,12 +839,21 @@ static async Task ScheduleDays()
     Check(DisplayState.Today(null, null, At(12)) is null, "Missing schedule shown");
     var clock = new ServerClock(); var screen = new FakeScreen();
     var state = new DisplayState(screen, clock);
+    var updates = new List<ScheduleSnapshot>();
+    state.WeekChanged += updates.Add;
     clock.Sync(At(12)); await state.UpdateAsync([], week, null, default);
     Check(screen.Today?.Lessons.Length == 2, "Schedule not applied");
     await state.UpdateAsync([], week, null, default); Check(screen.Applied.Count == 1, "Same schedule applied twice");
+    Check(updates.Count == 1, "Redundant week update");
+    await state.UpdateAsync([], [.. week[..4], ["science"]], null, default);
+    Check(updates.Count == 2 && updates.Last().Days.Last().Lessons.Single().Name == "science", "Future change lost");
     clock.Sync(At(13)); await state.UpdateAsync([], week, null, default);
     Check(screen.Applied.Count == 2 && screen.Today?.Lessons.Single().Name == "math", "Schedule did not move to the next day");
     clock.Sync(At(17)); await state.UpdateAsync([], week, null, default); Check(screen.Today is null, "Weekend still shows a schedule");
+    await state.UpdateAsync([], null, null, default);
+    Check(updates.Last() is { Available: false, Days.Length: 0 }, "Server-hidden timetable still visible");
+    await state.UpdateAsync([], [[], [], [], [], []], null, default);
+    Check(updates.Last() is { Available: true, Days.Length: 0 }, "Empty week conflated with unavailable week");
 }
 
 sealed class Harness : IAsyncDisposable
@@ -436,11 +864,11 @@ sealed class Harness : IAsyncDisposable
     public readonly string Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "broadcast-tests-" + Guid.NewGuid(), "outbox.json");
     public readonly ReceiptOutbox Outbox; public readonly DeliveryQueue Queue;
     private readonly CancellationTokenSource _life = new(); private Task? _task;
-    public Harness()
+    public Harness(AlertReview? review = null, RelayProfile? profile = null)
     {
         Outbox = new(Path);
-        var banners = new BannerLane(Backend, Banners, Outbox, Clock, (_, ct) => BannerDelay?.Task.WaitAsync(ct) ?? Task.CompletedTask);
-        Queue = new(Backend, Display, Speech, Audio, Outbox, Clock, banners, (span, _) => { Delays.Add(span); return Task.CompletedTask; });
+        var banners = new BannerLane(Backend, Banners, Outbox, Clock, (_, ct) => BannerDelay?.Task.WaitAsync(ct) ?? Task.CompletedTask, review);
+        Queue = new(Backend, Display, Speech, Audio, Outbox, Clock, banners, (span, _) => { Delays.Add(span); return Task.CompletedTask; }, review, () => profile ?? new());
         Queue.Error += Errors.Add; banners.Error += Errors.Add;
     }
     public Delivery Item(string body) => new(Guid.NewGuid(), Guid.NewGuid(), body, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddSeconds(30));
