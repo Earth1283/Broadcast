@@ -1,6 +1,21 @@
 # Campus Classroom Broadcast System
 
-A broadcast system for a school with 13 classes (8-1 to 8-6 and 9-1 to 9-7). Teachers send fullscreen announcements, banners, boards, notes and countdowns from a web app; each classroom PC shows them and reads announcements aloud.
+Campus Relay is a replacement Windows classroom client for Broadcast, a school announcement system. It works with the existing teacher web app and school server.
+
+## Why we forked Broadcast
+
+Upstream Broadcast treats the classroom PC as something the sender gets to commandeer. It can cover the screen, blare announcements, report what happened, and quietly ship screenshots of whatever people are doing between lessons. That is obnoxious, intrusive, and a flat-out invasion of privacy. [Upstream revision reviewed (`2f34cb8`)](https://github.com/atherauran/Broadcast/tree/2f34cb8bc4f623bcfde3920dc82727f0395c4064)
+
+- **It screenshots other apps behind your back.** Screen previews start off disabled, but a homeroom teacher, grade director, or maintainer can enable them remotely for a bound classroom. During scheduled breaks, including lunch, the Windows client captures the entire primary display about every 30 seconds and uploads changed screenshots to Supabase. Nobody at the PC gets asked or warned. A private message, a grade sheet, or anything else visible can end up in that JPEG. Any signed-in teacher can view the latest eligible image, including teachers outside that classroom. Hiding the timetable or desktop items does nothing to stop capture. [Upstream screen preview contract](https://github.com/atherauran/Broadcast/blob/2f34cb8bc4f623bcfde3920dc82727f0395c4064/docs/CONTRACT.md#screen-previews)
+- **It grabs the screen and speakers on the sender’s say-so.** Fullscreen alerts sit on top of whatever’s open, and the teacher app lets the sender tell the PC to read them aloud up to three times. A teacher sending a fullscreen alert during a lesson gets the confirmation dialog. The people whose lesson is being interrupted get no say before it appears. The teacher site can see device presence and when the PC received, displayed, and played a message. It can also send files that land on the Windows desktop automatically. [Upstream Windows guide](https://github.com/atherauran/Broadcast/blob/2f34cb8bc4f623bcfde3920dc82727f0395c4064/docs/WINDOWS-GUIDE.md) · [Sender confirmation](https://github.com/atherauran/Broadcast/blob/2f34cb8bc4f623bcfde3920dc82727f0395c4064/apps/teacher/app/page.tsx#L433-L440)
+- **It makes getting rid of the interruption needlessly hostile.** The bound client starts at Windows sign-in. A watchdog restarts the worker after a crash or forced stop, and quitting from the tray requires the Broadcast administrator password. The old quit dialog even tells you that if you end the process without permission, it might restart and someone will probably notice. [Upstream quit dialog](https://github.com/atherauran/Broadcast/blob/2f34cb8bc4f623bcfde3920dc82727f0395c4064/apps/classroom/Broadcast.Classroom/SetupWindow.cs#L47-L70)
+
+## What Campus Relay gives back to the classroom
+
+- **Screen sharing is a local choice.** When the server requests a preview and there’s no saved choice, Relay asks at the classroom PC and captures nothing while it waits. From **Screen previews and privacy** in the tray, you can decline, ignore, stop a current share, or explicitly allow the primary display for that break. You can also share a chosen image, video, or folder. Relay sends still frames labeled **MEDIA PREVIEW**. If you want the same choice for future breaks, you can save a default, including **Automatically decline**. The tray and **Status** show the sharing state, and **Status** shows the source and last successful upload for the current choice. [Screen preview controls](docs/SCHEDULE.md#screen-preview-and-privacy)
+- **You get a chance to stop the damn announcement.** Relay gives fullscreen alerts and banners a 15-second local review by default, within the delivery’s expiry. You can cancel, show the original early, or edit the text for local display. Editing leaves the server’s message alone, and delivery receipts omit the edited text. A still-valid original appears when the review timer runs out. The review delays, speech volume, repeat limit, and temporary mute are local settings. You can also move widgets or hide individual desktop items on this PC. [Local controls](docs/SCHEDULE.md#personalize-your-desktop)
+
+Relay shares the existing school backend. Stopping a share cuts off new uploads from Relay. The last uploaded image stays in Supabase, and teacher accounts can still read it while school-side previews remain enabled. Turning previews off in Device Management revokes that access. The backend still records device presence and delivery activity, accepts desktop file transfers, and makes student names and birthdays (month and day) available to teacher accounts. When speech is enabled, the client sends the text it will read to Tencent Cloud. Windows sign-in startup, the watchdog, and the password to quit are still in place. [Backend data flow](docs/BACKEND.md) · [API contract](docs/CONTRACT.md)
 
 ## Components
 
@@ -14,11 +29,11 @@ A broadcast system for a school with 13 classes (8-1 to 8-6 and 9-1 to 9-7). Tea
 | `scripts` | Verification, Windows packaging, icon and asset generation |
 | `docs` | [Setup](docs/SETUP.md), [Backend map and Send window](docs/BACKEND.md), [API contract](docs/CONTRACT.md), [Windows guide](docs/WINDOWS-GUIDE.md) (Chinese) |
 
-Supabase provides auth, Postgres, Realtime and storage. Speech is synthesized on each classroom PC by Tencent Cloud TTS and is never stored.
+Supabase provides auth, Postgres, Realtime and storage. The classroom PC requests speech audio from Tencent Cloud TTS and plays it locally.
 
 ## Features
 
-- **Broadcasts**: up to 200 characters, valid for 30 seconds, played in order with five voices, 0–3 repeats in the teacher app and five emotions. Each class reports received, displayed and played receipts, including after an offline period. A fullscreen broadcast during a lesson asks for confirmation.
+- **Broadcasts**: up to 200 characters, valid for 30 seconds, played in order with five voices, 0–3 repeats in the teacher app and five emotions. Each class reports delivery events, including after an offline period. Sending a fullscreen broadcast during a lesson asks for confirmation in the teacher app. Relay also offers local review before display.
 - **Banners**: a text strip of up to 80 characters at the top or bottom of the screen.
 - **Screen items**: boards (themes, flag-raising button, scheduled publishing), notes, countdowns and day counts. They are server state, kept in memory on the PC, and can be listed, copied, edited and removed together.
 - **Class affairs**: a weekly timetable, duty roster and student birthdays per class. Teachers can add their own subjects, which every teacher can then pick, and edit the grade-wide lesson times. Photos of a printed timetable or birthday list are read in the browser with PaddleOCR.
